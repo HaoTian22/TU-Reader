@@ -415,6 +415,15 @@ object TransitData {
     /** TU 1E 原始码中 line(4)+station(4) 段长度；轨道映射只能在此段内命中。 */
     private const val TU_LINE_STATION_LENGTH = 8
 
+    /**
+     * TU 纠错编号规范化：轨道类型只在 line+station 段（前 8 位）内匹配，
+     * 更长的编号（如「报告」默认填入的 1E 第 10..17 字节）永远命中不了，截到 8 位。
+     */
+    fun normalizeTuOverrideCode(code: String, type: String?): String =
+        if (code.length > TU_LINE_STATION_LENGTH && matchesTuTransitFamily(type, TuTransitFamily.RAIL)) {
+            code.take(TU_LINE_STATION_LENGTH)
+        } else code
+
     /** TU 匹配顺序固定为重叠长度、末尾对齐、起始位置、非0字符长度。 */
     private fun matchInCity(
         effectiveCity: String,

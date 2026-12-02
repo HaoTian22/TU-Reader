@@ -137,7 +137,7 @@ class TransactionDetailFragment : Fragment(R.layout.fragment_transaction_detail)
         val isTu = txn.protocol == "TU"
         val tuLineStationCode = txn.journeyHex
             ?.takeIf { it.isNotBlank() }
-            ?.let { hexRange(it, 10, 17) }
+            ?.let { TransitData.normalizeTuOverrideCode(hexRange(it, 10, 17), txn.transitType) }
             .orEmpty()
         // 默认填记录里的纯编号（TU 为 Line & Station，其余为 Terminal），不论是否已命中设备：
         // 命中的 device_code 已含前缀，再拼前缀会变成另一台设备（0446 + 0446000000011476）。
@@ -218,6 +218,7 @@ class TransactionDetailFragment : Fragment(R.layout.fragment_transaction_detail)
         ) { enteredPrefix, enteredCode, enteredType, enteredLine, enteredStation, enteredCityCode, enteredCityName, locationSource, publish, includeRawRecord ->
             val normalizedPrefix = enteredPrefix.trim()
             val normalizedCode = enteredCode.trim()
+                .let { if (isTu) TransitData.normalizeTuOverrideCode(it, enteredType) else it }
             val normalizedLine = enteredLine.trim()
             val normalizedStation = enteredStation.trim()
             val codeRegex = Regex("[0-9A-Za-z]+")

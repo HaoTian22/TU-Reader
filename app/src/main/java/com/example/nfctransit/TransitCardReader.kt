@@ -33,6 +33,19 @@ internal fun parseCuCardNumber(data: ByteArray): String {
 internal fun parseMpassCardNumber(data: ByteArray): String =
     ApduUtil.bytesToHex(data.copyOfRange(16, 20))
 
+/** 武汉通卡号：MF SFI 0x0A 开头的 BCD 数字，遇 F 填充截止（实测 `8986252785FFFF…` → 8986252785）。 */
+internal fun parseWhtCardNumber(data: ByteArray): String =
+    ApduUtil.bytesToHex(data).takeWhile { it in '0'..'9' }
+
+/**
+ * 武汉通 AP1 的 SELECT FCI 内 9F0C 为公共信息（31 字节），[20..24) / [24..28) 为启用/到期日期 BCD
+ * （实测 20251211 / 20351211，与 MF SFI 0x05 中的日期一致）。不足 28 字节返回 null。
+ */
+internal fun parseWhtValidity(fci: ByteArray): Pair<String, String>? {
+    val info = BerTlv.values(fci)[0x9F0C]?.takeIf { it.size >= 28 } ?: return null
+    return ApduUtil.bcdToString(info.copyOfRange(20, 24)) to ApduUtil.bcdToString(info.copyOfRange(24, 28))
+}
+
 class TransitCardReader internal constructor(
     private val channel: CardChannel,
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 }
@@ -46,6 +59,8 @@ class TransitCardReader internal constructor(
     private val applicationReads = linkedMapOf<String, AppRead>()
     private val attemptedAids = mutableSetOf<String>()
     private val selectedAids = mutableSetOf<String>()
+    /** 核心读取已收进 raw_records 的 (应用, SFI)：应用探测跳过，避免同一文件重复入库。 */
+    private val collectedFiles = mutableSetOf<Pair<String, Int>>()
 
     private fun rememberApplication(aid: String, response: ByteArray) {
         activeAid = aid
@@ -134,6 +149,7 @@ class TransitCardReader internal constructor(
         applicationReads.clear()
         attemptedAids.clear()
         selectedAids.clear()
+        collectedFiles.clear()
         val startedAt = nowMs()
 
         try {
@@ -157,8 +173,9 @@ class TransitCardReader internal constructor(
                 return ReadResult(null, null, rawLog = log.toList(), phoneOctopus = true)
             }
             // 无已知应用：仍枚举并探测卡上全部应用/文件，作为「未知卡」只保存原始数据，供发现新应用与调试。
+            // 未知卡没有核心读取，探测就是全部内容，给更长的预算（拿开卡时已读部分照样保存）。
             if (connectionError == null) {
-                val discovered = discoverSafely(log)
+                val discovered = discoverSafely(log, UNKNOWN_CARD_DISCOVERY_BUDGET_MS)
                 if (discovered.isNotEmpty() || applicationReads.isNotEmpty()) {
                     val uid = channel.uid?.let(ApduUtil::bytesToHex).orEmpty()
                     log.add("未知卡: UID=$uid, ${applicationReads.size} 个应用/目录, ${discovered.size} 条原始记录")
@@ -204,9 +221,15 @@ class TransitCardReader internal constructor(
             val coreStartedAt = nowMs()
             val rawRecs = mutableListOf<RawRecord>()
             val yct = if (profile.cardType == "YCT") readYctCard(profile, log) else null
-            val info = yct?.info ?: if (yct == null) readCuInfo(profile, log) else null
+            val info = yct?.info ?: when {
+                yct != null -> null
+                profile.cardType == "WHT" -> readWhtInfo(profile, aid, selectResp, log, rawRecs)
+                else -> readCuInfo(profile, log)
+            }
             val bc = if (yct == null) readBalance(profile, log) else null
-            var balance = yct?.balance ?: bc?.takeIf { it.respHex != null }?.fen
+            // 武汉通：实测充值 ¥10 后 BALANCE CHECK 仍返回 00000000，余额来源未知，不显示（响应仍随应用保存）。
+            val balanceTrusted = profile.cardType != "WHT"
+            var balance = yct?.balance ?: bc?.takeIf { it.respHex != null && balanceTrusted }?.fen
             val infoAid = if (yct != null) CardProfiles.YCT_APPY_AID else aid
             addInfoRecord(rawRecs, info, infoAid)
             rememberCardNumber(infoAid, info?.cardNumber)
@@ -244,8 +267,10 @@ class TransitCardReader internal constructor(
                     channel.timeout = 500
                     val primarySelected = activeAid == primaryAid || selectApplication(primaryAid, log) != null
                     if (primarySelected && connectionError == null) {
+                        // 武汉通信息文件在 MF 而非钱包应用，钱包自身的同号文件照常探测
+                        val infoSfis = if (profile.cardType == "WHT") emptySet() else setOf(profile.infoSfi)
                         probeAllFiles(log, rawRecs,
-                            profile.transactionSfis + profile.infoSfi + statsSfis, optionalStartedAt)
+                            profile.transactionSfis + infoSfis + statsSfis, optionalStartedAt)
                     }
                 } catch (error: Exception) {
                     log.add("额外文件探测异常: ${error.message}")
@@ -461,41 +486,49 @@ class TransitCardReader internal constructor(
     }
 
     /** 核心读取后的可选阶段：应用枚举 + 未知应用文件探测；任何异常都不影响已读核心数据。 */
-    private fun discoverSafely(log: MutableList<String>): List<RawRecord> {
+    private fun discoverSafely(log: MutableList<String>, budgetMs: Long = DISCOVERY_BUDGET_MS): List<RawRecord> {
         if (connectionError != null) return emptyList()
         optionalReading = true
         val collector = mutableListOf<RawRecord>()
         try {
             channel.timeout = 500
-            discoverApplications(log, collector)
+            discoverApplications(log, collector, budgetMs)
         } catch (error: Exception) {
             log.add("应用枚举异常: ${error.message}")
         }
         return collector
     }
 
-    /**
-     * 未知应用（含 MF）探测：BALANCE CHECK + 全部 SFI 的 READ BINARY / READ RECORD。
-     * 记录带该应用 AID（未知 AID 无协议标签），解析器按 [CardProfiles.isUnknownApp] 忽略，只在原始数据块展示。
-     */
-    private fun probeUnknownApplication(aid: String, log: MutableList<String>, collector: MutableList<RawRecord>, deadlineMs: Long) {
+    /** 未知应用（含 MF）的 BALANCE CHECK：只记录响应，不解释。 */
+    private fun probeBalance(aid: String, log: MutableList<String>) {
         val balance = try {
             transceive(ApduUtil.hexToBytes("805C000204")).also { log.add("PROBE $aid BALANCE -> ${ApduUtil.bytesToHex(it)}") }
         } catch (error: Exception) { log.add("PROBE $aid BALANCE 异常: ${error.message}"); null }
         if (balance != null && ApduUtil.isSuccess(balance)) {
             rememberBalance(aid, null, ApduUtil.bytesToHex(ApduUtil.dataOnly(balance)))
         }
-        val appDeadline = minOf(deadlineMs, nowMs() + UNKNOWN_APP_BUDGET_MS)
-        for (sfi in 0x01..0x1F) {
-            if (connectionError != null || nowMs() >= appDeadline) break
-            collectAuxiliaryFile(sfi, log, collector, appDeadline)
+    }
+
+    /**
+     * 未知应用（含 MF）文件探测：按 [PROBE_SFI_ORDER]（交通卡常用文件优先）READ BINARY / READ RECORD。
+     * 记录带该应用 AID（未知 AID 无协议标签），解析器按 [CardProfiles.isUnknownApp] 忽略，只在原始数据块展示。
+     */
+    private fun probeUnknownFiles(aid: String, log: MutableList<String>, collector: MutableList<RawRecord>, deadlineMs: Long) {
+        for (sfi in PROBE_SFI_ORDER) {
+            if (connectionError != null || nowMs() >= deadlineMs) break
+            if ((aid to sfi) in collectedFiles) continue
+            collectAuxiliaryFile(sfi, log, collector, deadlineMs)
         }
         log.add("PROBE $aid 结束: ${collector.count { it.selectedAid == aid }} 条记录")
     }
 
-    /** 核心读取后枚举应用：先探测已知 AID，再读取 PPSE/PSE 与 MF，并探测所有未知应用的文件。 */
-    private fun discoverApplications(log: MutableList<String>, collector: MutableList<RawRecord>) {
-        val deadline = nowMs() + DISCOVERY_BUDGET_MS
+    /**
+     * 核心读取后枚举应用：先探测已知 AID，再读取 PPSE/PSE 与 MF，并探测所有未知应用的文件。
+     * 两轮：先逐个选中未知应用并查余额（每个应用两条命令），保证排在后面的应用至少留下 FCI/余额；
+     * 再把剩余预算在待探测应用间平分（前面的应用提前读完，余下时间顺延给后面的）。
+     */
+    private fun discoverApplications(log: MutableList<String>, collector: MutableList<RawRecord>, budgetMs: Long) {
+        val deadline = nowMs() + budgetMs
         for (aid in CardProfiles.known.flatMap { it.aidCandidates }.distinct()) {
             if (connectionError != null) return
             if (aid !in attemptedAids) selectApplication(aid, log)
@@ -529,27 +562,34 @@ class TransitCardReader internal constructor(
                 }
             }
         }
+        // 第一轮：选中 + 余额
+        val deepTargets = mutableListOf<String>()
         for (aid in listedAids) {
-            if (connectionError != null) break
+            if (connectionError != null || nowMs() >= deadline) break
             if (aid in selectedAids) continue
             selectApplication(aid, log) ?: continue
-            if (CardProfiles.isUnknownApp(aid) && nowMs() < deadline) {
-                probeUnknownApplication(aid, log, collector, deadline)
+            if (CardProfiles.isUnknownApp(aid)) {
+                probeBalance(aid, log)
+                deepTargets.add(aid)
             }
         }
         // MF（3F00）：部分卡的公共文件/目录只挂在 MF 下，且未在 PSE 中列出。
-        if (connectionError == null && nowMs() < deadline) {
-            try {
-                val response = transceive(ApduUtil.hexToBytes("00A40000023F00"))
-                log.add("SELECT MF 3F00 -> ${ApduUtil.bytesToHex(response)}")
-                if (ApduUtil.isSuccess(response)) {
-                    rememberApplication(MF_ID, response)
-                    probeUnknownApplication(MF_ID, log, collector, deadline)
-                }
-            } catch (error: Exception) {
-                log.add("SELECT MF 异常: ${error.message}")
-            }
+        if (connectionError == null && nowMs() < deadline && selectMf(log) != null) {
+            probeBalance(MF_ID, log)
+            deepTargets.add(MF_ID)
         }
+        // 第二轮：文件探测，剩余时间平分给尚未探测的应用
+        for ((index, aid) in deepTargets.withIndex()) {
+            if (connectionError != null || nowMs() >= deadline) break
+            val share = (deadline - nowMs()) / (deepTargets.size - index)
+            // 仍是当前应用（失败的 SELECT 不改变当前 DF）时不必重选
+            if (activeAid != aid) {
+                val selected = if (aid == MF_ID) selectMf(log) else selectApplication(aid, log)
+                if (selected == null) continue
+            }
+            probeUnknownFiles(aid, log, collector, nowMs() + share)
+        }
+        if (nowMs() >= deadline) log.add("应用探测已达到 $budgetMs ms 预算，保留已读文件")
         log.add("应用枚举完成: ${applicationReads.size} 个应用/目录")
     }
 
@@ -799,6 +839,48 @@ class TransitCardReader internal constructor(
         return info
     }
 
+    /**
+     * 武汉通信息：卡号在 MF(3F00) 的 SFI 0x0A（READ BINARY），有效期在 AP1 的 FCI 9F0C。
+     * 读完切回 AP1（交易/余额所在）。卡号与 AP1 FCI 中的序列号同源（FCI 含 898625278，0x0A 为其加末位），
+     * 因此随 AP1 应用保存。
+     */
+    private fun readWhtInfo(
+        profile: CardProfile, aid: String, selectResp: ByteArray,
+        log: MutableList<String>, collector: MutableList<RawRecord>
+    ): CardInfo? {
+        val validity = parseWhtValidity(ApduUtil.dataOnly(selectResp))
+        var cardNumber = ""
+        try {
+            if (selectMf(log) != null) {
+                val resp = transceive(ApduUtil.buildReadBinary(profile.infoSfi, 0, 0x00))
+                log.add("READ BINARY MF SFI=${profile.infoSfi.toString(16).uppercase()} -> ${ApduUtil.bytesToHex(resp)}")
+                if (ApduUtil.isSuccess(resp)) {
+                    val data = ApduUtil.dataOnly(resp)
+                    collector.add(rawRecord(profile.infoSfi, 0, ApduUtil.bytesToHex(data)))
+                    collectedFiles.add(MF_ID to profile.infoSfi)
+                    cardNumber = parseWhtCardNumber(data)
+                }
+            }
+        } catch (error: Exception) {
+            log.add("读取武汉通卡号异常: ${error.message}")
+        }
+        if (connectionError == null && selectApplication(aid, log) == null) {
+            log.add("武汉通钱包 AP1 重新选择失败")
+        }
+        if (cardNumber.isEmpty() && validity == null) return null
+        log.add("武汉通: 卡号=${cardNumber.ifEmpty { "未知" }}, 有效期=${validity?.first ?: "未知"}-${validity?.second ?: "未知"}")
+        return CardInfo(profile.name, validity?.first ?: "未知", validity?.second ?: "未知", cardNumber, "")
+    }
+
+    private fun selectMf(log: MutableList<String>): ByteArray? = try {
+        val response = transceive(ApduUtil.hexToBytes(SELECT_MF))
+        log.add("SELECT MF 3F00 -> ${ApduUtil.bytesToHex(response)}")
+        response.takeIf(ApduUtil::isSuccess)?.also { rememberApplication(MF_ID, it) }
+    } catch (error: Exception) {
+        log.add("SELECT MF 异常: ${error.message}")
+        null
+    }
+
     /** 通用（CU/SZT/TFT/苏州/TU）信息文件：READ BINARY SFI=0x15，卡号 [10..20) BCD */
     private fun readCuInfo(profile: CardProfile, log: MutableList<String>): CardInfo? {
         return try {
@@ -867,8 +949,14 @@ class TransitCardReader internal constructor(
 
     private companion object {
         const val MF_ID = "3F00"
+        const val SELECT_MF = "00A40000023F00"
+        /** 已识别卡的应用探测预算：核心数据已读完，探测只是附加，不拖慢正常贴卡。 */
         const val DISCOVERY_BUDGET_MS = 4000L
-        const val UNKNOWN_APP_BUDGET_MS = 1500L
+        /** 未识别卡的应用探测预算：探测就是全部内容。 */
+        const val UNKNOWN_CARD_DISCOVERY_BUDGET_MS = 12_000L
+        /** 文件探测顺序：交通卡常见的信息/交易/旅程/统计文件优先，预算耗尽时先丢不常用的。 */
+        val PROBE_SFI_ORDER: List<Int> =
+            (listOf(0x15, 0x18, 0x1E, 0x17, 0x19, 0x16, 0x1A, 0x05, 0x0A) + (0x01..0x1F)).distinct()
     }
 
     /** BCD 半字节 → 十进制数（0x12 → 12） */

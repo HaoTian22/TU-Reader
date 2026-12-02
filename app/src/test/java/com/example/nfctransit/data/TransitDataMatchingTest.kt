@@ -24,6 +24,26 @@ class TransitDataMatchingTest {
     }
 
     @Test
+    fun dalianNamedLineCodesBeatShortLineCodesLaterInField() {
+        // 实卡反馈：0C4B0001 曾误命中 000100（1 路），100300 内含 000300（3 路）
+        val cases = listOf(
+            "060000413101901695020C4B0001000000000003200000159020260723172820222011642220FFFFFFFF000000000000" to "22200C4B00",
+            "06000041310112313302100300000000000000006400000B3620221125090545222011642220FFFFFFFF000000000000" to "2220100300"
+        )
+        val candidates = listOf("000100" to "1", "000300" to "3", "0C4B00" to "3147", "100300" to "1003").map { (code, line) ->
+            resolution(code, "公交", line, null).copy(cityCode = "2220", cityName = "大连", deviceCode = "2220$code")
+        }
+        for ((hex, expected) in cases) {
+            val body = ApduUtil.bytesToHex(ApduUtil.hexToBytes(hex).copyOfRange(10, 17))
+            for (rows in listOf(candidates, candidates.reversed())) {
+                val result = TransitData.longestTuMatch("2220", body, TransitData.TuTransitFamily.BUS,
+                    null, candidates = rows)?.resolution
+                assertEquals(expected, result?.deviceCode)
+            }
+        }
+    }
+
+    @Test
     fun shenzhenTuAndSztShareCuTerminalMappingsWithCanonicalCity() {
         val loaded = TransitData::class.java.getDeclaredField("loaded").apply { isAccessible = true }
         val fields = listOf("resolutionsByCity", "candidatesByCityAndFamily", "byDeviceCode", "byFullTerminal")

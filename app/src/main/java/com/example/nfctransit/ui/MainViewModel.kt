@@ -1911,6 +1911,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         "SZT" -> "深圳通"
         "CU" -> "数字城市一卡通"
         "MPASS" -> "澳门通"
+        "WHT" -> "武汉通"
         "OCTOPUS" -> "八达通"
         "TU" -> L10n.str(R.string.standard_tunion)
         else -> null
@@ -2100,6 +2101,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         return when {
             profile.cardType == "MPASS" -> "澳门通"
+            profile.cardType == "WHT" -> "武汉通"
             profile.name.contains("深圳通") -> "深圳通"
             profile.name.contains("岭南通") || profile.name.contains("羊城通") -> "岭南通"
             profile.name.contains("苏州") -> "苏州通"

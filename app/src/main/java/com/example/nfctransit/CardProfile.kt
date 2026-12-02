@@ -6,7 +6,7 @@ package com.example.nfctransit
  * 记录标签、金额单位、站点解析等应用属性一律用 [protocol]。
  * 数据来源：NFC Wiki 智能卡手册 (wiki.nfc.im) 交通卡章节
  * 覆盖：岭南通(YCT1/PAY.APPY、YCT2/PAY.TICL)、深圳通(SZT)、苏州(SUXIN/SZTK)、
- *       成都天府通(TFT)、数字城市一卡通(CU)、澳门通(MPASS)、交通联合卡(TU)
+ *       成都天府通(TFT)、数字城市一卡通(CU)、澳门通(MPASS)、武汉通(WHT)、交通联合卡(TU)
  * 识别顺序（首个 SELECT 成功即判定卡型）见 CardProfiles.known 的排列顺序。
  */
 data class CardProfile(
@@ -16,7 +16,7 @@ data class CardProfile(
     val tradeSfi: Int,         // 电子钱包交易明细记录文件 SFI
     val tradeRecordLen: Int = 0x17,
     val stationSfi: Int? = null,  // 线路+站点信息文件 SFI (TU 卡用 0x1E)
-    val cardType: String = "YCT",  // 卡型："TU"/"CU"/"YCT"/"SZT"/"SUXIN"/"SZTK"/"TFT"/"MPASS"
+    val cardType: String = "YCT",  // 卡型："TU"/"CU"/"YCT"/"SZT"/"SUXIN"/"SZTK"/"TFT"/"MPASS"/"WHT"
     val protocol: String = cardType  // 应用协议：岭南通两个应用为 "LNT"，其余与卡型同名
 ) {
     /** 该应用的附加交易区 SFI（CU/TFT 专有），与主交易区一样参与交易解析 */
@@ -47,6 +47,7 @@ object CardProfiles {
     const val TU_EC_AID = "A000000632010106"
     const val CU_AID = "A00000000386980701"
     const val MPASS_AID = "B0C4C3C5CDA8C7AEB0FC" // GBK「澳门通钱包」
+    const val WHT_AID = "4150312E5748435443" // AP1.WHCTC：武汉通钱包（交易 SFI 0x18）
     const val PHONE_OCTOPUS_AID = "A0000005500011" // 手机八达通 HCE：私有协议，SELECT 外全部 6E00，不可读
 
     /** 双协议卡：主钱包之外还带 TU 钱包的卡型（TU 钱包另行读取/解码）。 */
@@ -149,7 +150,7 @@ object CardProfiles {
 
     /**
      * 卡型识别顺序（tripreader-technical.md §1.2）：
-     * YCT1(APPY) → YCT2(TICL) → SZT → SUXIN → SZTK → TFT → CU → MPASS → 通用 TU。
+     * YCT1(APPY) → YCT2(TICL) → SZT → SUXIN → SZTK → TFT → CU → MPASS → WHT → 通用 TU。
      * 除 TU 用 SFI 0x1E 终端映射表外，其余卡种共享 PBOC 电子钱包结构
      * （信息文件 SFI 0x15 / BALANCE CHECK / 交易明细 SFI 0x18）。
      */
@@ -213,6 +214,15 @@ object CardProfiles {
             infoSfi = 0x15,
             tradeSfi = 0x18,
             cardType = "MPASS"
+        ),
+        // 武汉通（非交通联合）：PSE 列出 AP1..AP5.WHCTC，交易在 AP1 的 SFI 0x18（标准 23 字节 PBOC）；
+        // 卡号在 MF(3F00) 的 SFI 0x0A（BCD，F 填充），不在 0x15。实测充值后 BALANCE CHECK 仍返回 0，余额不可信。
+        CardProfile(
+            name = "武汉通 (Wuhan Tong)",
+            aidCandidates = listOf(WHT_AID),
+            infoSfi = 0x0A,
+            tradeSfi = 0x18,
+            cardType = "WHT"
         ),
         // 交通联合卡（TU）：站点数据来自 transit.db standard='TU' 行，配合 SFI 0x1E 终端映射表
         CardProfile(
