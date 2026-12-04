@@ -216,7 +216,8 @@ object CardProfiles {
             cardType = "MPASS"
         ),
         // 武汉通（非交通联合）：PSE 列出 AP1..AP5.WHCTC，交易在 AP1 的 SFI 0x18（标准 23 字节 PBOC）；
-        // 卡号在 MF(3F00) 的 SFI 0x0A（BCD，F 填充），不在 0x15。实测充值后 BALANCE CHECK 仍返回 0，余额不可信。
+        // 卡号在 MF(3F00) 的 SFI 0x0A（BCD，F 填充），不在 0x15。
+        // 余额为 AP1 的 BALANCE CHECK（单位分）；先 SELECT PSE 再选 AP1 时实测返回 0，因此须在应用枚举前读。
         CardProfile(
             name = "武汉通 (Wuhan Tong)",
             aidCandidates = listOf(WHT_AID),

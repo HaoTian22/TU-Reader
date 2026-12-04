@@ -4,7 +4,7 @@ import com.example.nfctransit.data.RecordDecoder
 import org.junit.Assert.*
 import org.junit.Test
 
-/** 武汉通（澳门通联名，非交通联合）实卡数据：GitHub issue #47，2026-12-02 充值 ¥10 后读取。 */
+/** 武汉通（澳门通联名，非交通联合）实卡数据：GitHub issue #47，2026-12-02 充值 ¥10，12-04 读到余额 000003E8。 */
 class WuhanTongTest {
     private class FakeChannel(val reply: (String) -> ByteArray) : CardChannel {
         override var timeout = 3000
@@ -45,7 +45,11 @@ class WuhanTongTest {
                 ok(fci.getValue(card.current))
             }
             command.startsWith("00A4") -> fail.also { card.current = "" }
-            command == "805C000204" -> if (card.current == ap[4]) fail else ok("00000000")
+            command == "805C000204" -> when (card.current) {
+                ap[4] -> fail
+                ap[0] -> ok("000003E8")
+                else -> ok("00000000")
+            }
             card.current == "3F00" || card.current == pse1 -> when (command) {
                 ApduUtil.bytesToHex(ApduUtil.buildReadBinary(0x0A)) -> ok(mf0a)
                 ApduUtil.bytesToHex(ApduUtil.buildReadBinary(0x05)) -> ok(mf05)
@@ -64,12 +68,11 @@ class WuhanTongTest {
         assertEquals("8986252785", result.cardInfo?.cardNumber)
         assertEquals("20251211", result.cardInfo?.validFrom)
         assertEquals("20351211", result.cardInfo?.validTo)
-        // BALANCE CHECK 返回 0 但卡内有 ¥10：不当作余额
-        assertNull(result.balanceFen)
+        assertEquals(1000L, result.balanceFen)
         val wallet = result.appReads.single { it.selectedAid == CardProfiles.WHT_AID }
         assertEquals("8986252785", wallet.cardNumber)
-        assertNull(wallet.balanceFen)
-        assertEquals("00000000", wallet.balanceResp)
+        assertEquals(1000L, wallet.balanceFen)
+        assertEquals("000003E8", wallet.balanceResp)
         // 卡号文件只入库一次（核心读取已收，MF 探测跳过）
         assertEquals(1, result.rawRecords.count { it.selectedAid == "3F00" && it.sfi == 0x0A })
 

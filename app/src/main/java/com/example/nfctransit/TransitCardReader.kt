@@ -227,9 +227,9 @@ class TransitCardReader internal constructor(
                 else -> readCuInfo(profile, log)
             }
             val bc = if (yct == null) readBalance(profile, log) else null
-            // 武汉通：实测充值 ¥10 后 BALANCE CHECK 仍返回 00000000，余额来源未知，不显示（响应仍随应用保存）。
-            val balanceTrusted = profile.cardType != "WHT"
-            var balance = yct?.balance ?: bc?.takeIf { it.respHex != null && balanceTrusted }?.fen
+            // 武汉通：BALANCE CHECK 须在 AP1 刚被（经 MF 读卡号后）重新选中时发出，见 readWhtInfo；
+            // 旧版先 SELECT PSE 再选 AP1 时实测返回 00000000。
+            var balance = yct?.balance ?: bc?.takeIf { it.respHex != null }?.fen
             val infoAid = if (yct != null) CardProfiles.YCT_APPY_AID else aid
             addInfoRecord(rawRecs, info, infoAid)
             rememberCardNumber(infoAid, info?.cardNumber)
@@ -864,6 +864,7 @@ class TransitCardReader internal constructor(
         } catch (error: Exception) {
             log.add("读取武汉通卡号异常: ${error.message}")
         }
+        // 重新选中 AP1：随后的 BALANCE CHECK 依赖它（实测 000003E8 = ¥10.00）
         if (connectionError == null && selectApplication(aid, log) == null) {
             log.add("武汉通钱包 AP1 重新选择失败")
         }
