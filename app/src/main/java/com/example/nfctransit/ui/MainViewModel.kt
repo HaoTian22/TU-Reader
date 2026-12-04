@@ -5,6 +5,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import android.nfc.Tag
 import android.nfc.tech.IsoDep
+import android.nfc.tech.NfcA
 import android.nfc.tech.NfcF
 import android.nfc.tech.TagTechnology
 import android.os.SystemClock
@@ -159,7 +160,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _nfcReadMessage.value = StatusMessage(L10n.str(R.string.nfc_detecting), AppToast.Kind.PROGRESS)
                 val startedAt = SystemClock.elapsedRealtime()
                 val result = withContext(Dispatchers.IO) {
-                    if (isoDep != null) TransitCardReader(isoDep).read() else OctopusReader(nfcF!!).read()
+                    if (isoDep != null) withTagDetails(tag, TransitCardReader(isoDep).read())
+                    else OctopusReader(nfcF!!).read()
                 }
                 activeIsoDep = null
                 Log.d("TransitReader", "NFC disconnected after ${SystemClock.elapsedRealtime() - startedAt} ms; raw=${result.rawRecords.size}; interrupted=${result.readError != null}")
@@ -215,6 +217,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 nfcReadGate.finish(SystemClock.elapsedRealtime())
             }
         }
+    }
+
+    /**
+     * ISO-DEP 读取后补充标签层信息：SAK/ATQA/技术列表写入日志并存为 [CardProfiles.NFC_A_INFO_ID] 伪应用
+     * （随卡原始数据导出，可判断卡内是否带 M1 区，如 SAK 0x28）。M1 区不读：澳门通 M1 余额密钥由其服务器下发。
+     * 未识别的卡（无应用快照）不追加，保持「不支持的卡」提示。
+     */
+    private fun withTagDetails(tag: Tag, result: TransitCardReader.ReadResult): TransitCardReader.ReadResult {
+        if (result.matchedProfile == null) return result
+        val nfcA = NfcA.get(tag)
+        val techs = tag.techList.joinToString(",") { it.substringAfterLast('.') }
+        val log = mutableListOf("TAG UID=${ApduUtil.bytesToHex(tag.id)}, SAK=${nfcA?.let { "%02X".format(it.sak.toInt()) } ?: "-"}, " +
+            "ATQA=${nfcA?.atqa?.let(ApduUtil::bytesToHex) ?: "-"}, tech=[$techs]")
+        val apps = result.appReads.toMutableList()
+        if (nfcA != null) {
+            val tagInfo = byteArrayOf(nfcA.sak.toByte()) + nfcA.atqa
+            apps.add(TransitCardReader.AppRead(CardProfiles.NFC_A_INFO_ID, ApduUtil.bytesToHex(tagInfo), null, null))
+        }
+        return result.copy(appReads = apps, rawLog = log + result.rawLog)
     }
 
     private suspend fun saveNfcResult(result: TransitCardReader.ReadResult, startedAt: Long) {

@@ -562,6 +562,8 @@ class TransitCardReader internal constructor(
                 }
             }
         }
+        // AMTJAVACARD：不在 PSE 中列出；存在即按未知应用探测
+        listedAids.add(CardProfiles.MPASS_SIM_AID)
         // 第一轮：选中 + 余额
         val deepTargets = mutableListOf<String>()
         for (aid in listedAids) {

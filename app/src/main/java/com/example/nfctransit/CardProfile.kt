@@ -48,6 +48,10 @@ object CardProfiles {
     const val CU_AID = "A00000000386980701"
     const val MPASS_AID = "B0C4C3C5CDA8C7AEB0FC" // GBK「澳门通钱包」
     const val WHT_AID = "4150312E5748435443" // AP1.WHCTC：武汉通钱包（交易 SFI 0x18）
+    /** AMTJAVACARD：SIM 澳门通的应用；只在应用枚举时探测。 */
+    const val MPASS_SIM_AID = "414D544A41564143415244"
+    /** 标签层信息的伪应用（ASCII「NFC-A」）：select_resp = SAK 1 字节 + ATQA 2 字节，供原始数据导出诊断。 */
+    const val NFC_A_INFO_ID = "4E46432D41"
     const val PHONE_OCTOPUS_AID = "A0000005500011" // 手机八达通 HCE：私有协议，SELECT 外全部 6E00，不可读
 
     /** 双协议卡：主钱包之外还带 TU 钱包的卡型（TU 钱包另行读取/解码）。 */

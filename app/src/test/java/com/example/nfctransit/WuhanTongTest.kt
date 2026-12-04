@@ -94,5 +94,7 @@ class WuhanTongTest {
             assertTrue("$aid selected", result.rawLog.any { it.startsWith("PROBE $aid BALANCE") })
         }
         assertTrue(result.rawRecords.any { it.selectedAid == "3F00" && it.sfi == 0x05 && it.hex == mf05 })
+        // AMTJAVACARD 也在应用枚举中探测
+        assertTrue(result.rawLog.any { it.startsWith("SELECT AID ${CardProfiles.MPASS_SIM_AID}") })
     }
 }
