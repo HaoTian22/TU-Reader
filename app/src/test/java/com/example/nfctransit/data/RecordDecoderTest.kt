@@ -771,6 +771,46 @@ class RecordDecoderTest {
     }
 
     @Test
+    fun dongguanLittleEndianJourneyAmountReversesWhenOutOfNormalRange() = withDeviceMappings(emptyList(), prefix = "6020") {
+        // Issue #50：东莞公交雄帝 EMP5210A 向 TU 1E 写入小端交易金额（2C010000 = ¥3.00，C8000000 = ¥2.00）
+        val cases = listOf(
+            "06000041310086194102007501016020092C0100000000138820261201173631602011616020FFFFFFFF015572000100" to 300L,
+            "0600004131008616520221050101602009C80000000000138820261205174521602011616020FFFFFFFF008449000100" to 200L
+        )
+        for ((hex, expectedFen) in cases) {
+            val record = RecordDecoder.ZoneRecord(0x1E, 1, "TU", hex)
+            val fresh = RecordDecoder.decodeCard("TU", listOf(record), null, 2026).display.single()
+            val saved = RecordDecoder.ArchivedRecord(0x1E, CardProfiles.TU_EP_AID, hex, fresh.date)
+            for (tx in listOf(fresh, RecordDecoder.decodeArchive("TU", listOf(saved)).single())) {
+                assertEquals(hex, expectedFen, tx.amountFen)
+                assertEquals(5000L, tx.balanceAfterFen)
+            }
+        }
+    }
+
+    @Test
+    fun tuJourneyAmountBoundariesAndFallback() {
+        fun journeyWithAmount(amountHex: String): ByteArray {
+            val data = ByteArray(21)
+            ApduUtil.hexToBytes(amountHex).copyInto(data, destinationOffset = 17)
+            return data
+        }
+        // 正常大端（含 ±¥1000 边界）保持原值
+        assertEquals(0L, RecordDecoder.tuJourneyAmount(journeyWithAmount("00000000")))
+        assertEquals(300L, RecordDecoder.tuJourneyAmount(journeyWithAmount("0000012C")))
+        assertEquals(100_000L, RecordDecoder.tuJourneyAmount(journeyWithAmount("000186A0")))
+        // 超出 ¥1000 且反转后落入 ¥1000 内 → 采用小端值
+        assertEquals(1L, RecordDecoder.tuJourneyAmount(journeyWithAmount("01000000")))
+        assertEquals(200L, RecordDecoder.tuJourneyAmount(journeyWithAmount("C8000000")))
+        assertEquals(300L, RecordDecoder.tuJourneyAmount(journeyWithAmount("2C010000")))
+        assertEquals(100_000L, RecordDecoder.tuJourneyAmount(journeyWithAmount("A0860100")))
+        // 超出 ¥1000 且反转后仍超出 → 保留原大端值
+        assertEquals(100_001L, RecordDecoder.tuJourneyAmount(journeyWithAmount("000186A1")))
+        assertEquals(0x12345678L, RecordDecoder.tuJourneyAmount(journeyWithAmount("12345678")))
+        assertEquals(0xFFFFFFFFL, RecordDecoder.tuJourneyAmount(journeyWithAmount("FFFFFFFF")))
+    }
+
+    @Test
     fun dongguanBusLineComesFromCityRuleWhenMappingIsMissing() = withDeviceMappings(emptyList(), prefix = "6020") {
         // 东莞实卡 TU 1E 记录（byte 10–15 = 0/1 + 线路号 + 0101 + …），新解码与存档重解码一致
         val cases = listOf(

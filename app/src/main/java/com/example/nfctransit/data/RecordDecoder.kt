@@ -404,6 +404,21 @@ object RecordDecoder {
     }
 
     private const val HEFEI_METRO_CLOCK_OFFSET_MS = 946_656_000_000L
+    private const val TU_JOURNEY_AMOUNT_LIMIT_FEN = 100_000L
+
+    /**
+     * TU 1E 交易金额（分，byte 17–20 大端）。
+     * 部分终端（如东莞公交雄帝 EMP5210A）误按小端序写入（如 `2C 01 00 00` = ¥3.00）：
+     * 大端值超出 ±¥1000（±100000 分）时尝试反转字节序，反转后落在合理范围内则采用，否则保留原值。
+     */
+    internal fun tuJourneyAmount(data: ByteArray): Long {
+        if (data.size < 21) return 0L
+        val raw = data.copyOfRange(17, 21)
+        val be = ApduUtil.hexToLong(raw)
+        if (be in -TU_JOURNEY_AMOUNT_LIMIT_FEN..TU_JOURNEY_AMOUNT_LIMIT_FEN) return be
+        val le = ApduUtil.hexToLong(raw.reversedArray())
+        return if (le in -TU_JOURNEY_AMOUNT_LIMIT_FEN..TU_JOURNEY_AMOUNT_LIMIT_FEN) le else be
+    }
 
     /** TU 钱包 0x18 记录按完整时间戳（yyyyMMddHHmmss，byte 16–22）分组，供 1E 求解时配对。 */
     private fun tuFaresByTimestamp(records: List<ZoneRecord>): Map<String, List<ByteArray>> =
@@ -488,7 +503,7 @@ object RecordDecoder {
                 spRule = mappedRef?.spRule ?: TuLineRules.label(plan, ruleMatch)
             )
             val balanceFen = if (data.size >= 25) ApduUtil.hexToLong(data.copyOfRange(21, 25)) else null
-            val amountFen = if (data.size >= 21) ApduUtil.hexToLong(data.copyOfRange(17, 21)) else 0L
+            val amountFen = tuJourneyAmount(data)
 
             stationMap[terminal] = ref
             // 卡所在城市：取时间戳最新记录的城市码（TU 0x18 记录自身城市码无效）

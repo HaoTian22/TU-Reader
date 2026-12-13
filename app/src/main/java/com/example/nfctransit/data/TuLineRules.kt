@@ -43,6 +43,7 @@ import com.google.gson.JsonParser
  *            "fallbackBelow": 8 }                // 可选：前面目标最佳重叠 < n 才查，命中即取代
  * Cond   = { "rec": "1E" | "18", "bytes": [a, b] | "nibbles": [a, b],
  *            以下之一: "eq": "0101" | "in": ["0", "1"] | "regex": "^[01]" | "range": [lo, hi], "radix": 10,
+ *            "mod": 10,                         // 可选，仅用于 eq：按 radix 读数，取正整数模，与十进制余数字符串比较
  *            "not": false }
  *          | { "target": "6020" | ["1270", …] }  // 仅 line 规则：当前套用的目标码（前缀或城市码）
  * Line   = "固定线路名称" | { "rec": "1E", "nibbles": [a, b], "radix": 10 | 16,
@@ -351,7 +352,7 @@ internal object TuLineRules {
     private val RULE_KEYS = setOf("id", "note", "when", "any", "then", "samples")
     private val THEN_KEYS = setOf("targets", "city", "family", "line")
     private val TARGET_KEYS = setOf("prefix", "city", "family", "mode", "types", "fallbackBelow", "key")
-    private val COND_KEYS = setOf("rec", "bytes", "nibbles", "eq", "in", "regex", "range", "radix", "not")
+    private val COND_KEYS = setOf("rec", "bytes", "nibbles", "eq", "in", "regex", "range", "radix", "mod", "not")
     private val LINE_KEYS = setOf("rec", "nibbles", "radix", "ops", "min", "max", "prefix", "append")
     private val SAMPLE_KEYS = setOf(REC_JOURNEY, REC_FARE, "expect")
     private val EXPECT_KEYS = setOf("city", "targets", "line", "device")
