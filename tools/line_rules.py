@@ -38,7 +38,7 @@ FORMAT = 2
 RULE_KEYS = {"id", "note", "when", "any", "then", "samples"}
 THEN_KEYS = {"targets", "city", "family", "line"}
 TARGET_KEYS = {"prefix", "city", "family", "mode", "types", "fallbackBelow", "key"}
-COND_KEYS = {"rec", "bytes", "nibbles", "eq", "in", "regex", "range", "radix", "not"}
+COND_KEYS = {"rec", "bytes", "nibbles", "eq", "in", "regex", "range", "radix", "mod", "not"}
 LINE_KEYS = {"rec", "nibbles", "radix", "ops", "min", "max", "prefix", "append"}
 SAMPLE_KEYS = {"1E", "18", "expect"}
 EXPECT_KEYS = {"city", "targets", "line", "device"}
@@ -114,7 +114,14 @@ def parse_cond(o):
         a, b = parse_range(o, "nibbles")
     radix = radix_of(o)
     tests = []
-    if "eq" in o:
+    if "mod" in o:
+        mod, eq = o["mod"], o.get("eq")
+        if type(mod) is not int or not 0 < mod < 2**63 or type(radix) is not int:
+            raise ValueError("invalid numeric modulus or radix")
+        if not isinstance(eq, str) or not re.fullmatch(r"0|[1-9][0-9]*", eq) or int(eq) >= mod:
+            raise ValueError("mod requires a decimal remainder string")
+        tests.append(lambda s: (n := to_int(s, radix)) is not None and n < 2**63 and n % mod == int(eq))
+    elif "eq" in o:
         tests.append(lambda s, v=o["eq"]: s == v)
     if "in" in o:
         tests.append(lambda s, v=set(o["in"]): s in v)

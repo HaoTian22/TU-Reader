@@ -463,6 +463,18 @@ internal object TuLineRules {
     private fun parseCondition(o: JsonObject): Condition {
         checkKeys(o, COND_KEYS, "condition")
         val radix = parseRadix(o)
+        if (o.has("mod")) {
+            require(!o.has("in") && !o.has("regex") && !o.has("range")) { "mod requires eq only" }
+            val mod = o.get("mod").takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }
+                ?.asString?.toLongOrNull()?.takeIf { it > 0 } ?: error("mod must be a positive integer")
+            val eq = o.str("eq") ?: error("mod requires a decimal eq string")
+            val remainder = eq.toLongOrNull()?.takeIf { it in 0L until mod && it.toString() == eq }
+                ?: error("invalid remainder $eq")
+            require(!o.has("radix") || o.get("radix").toString() == radix.toString()) { "invalid mod radix" }
+            return Condition(parseSelector(o), o.get("not")?.asBoolean ?: false) { s ->
+                s.toLongOrNull(radix)?.let { it % mod == remainder } ?: false
+            }
+        }
         val tests = listOfNotNull(
             o.str("eq")?.let { eq -> { s: String -> s == eq } },
             o.get("in")?.arr("in")?.map { it.asString }?.toSet()?.let { set -> { s: String -> s in set } },

@@ -476,7 +476,13 @@ object RecordDecoder {
                 rawCode.take(4).any { it != '0' } && rawCode.drop(4).take(4).any { it != '0' }
             val fallbackStation = if (railFallback) "轨道交通" else "公共交通"
             val fallbackTransitType = if (railFallback) "地铁" else "公交"
-            val mappedRef = entry
+            // 深圳两位运营商前缀不是具体线路。仅当线路规则确实命中时，让它优先于运营商；
+            // 完整终端、线路码例外及站点仍以数据库为准。
+            val mappedRef = entry?.takeUnless {
+                plan != null && it.code?.startsWith("5180") == true && it.code.orEmpty().length <= 6 &&
+                    it.stationId == null && expectedFamily == TransitData.TuTransitFamily.BUS &&
+                    TransitData.tuRuleMatch(data, plan, fare) != null
+            }
             val resolvedType = mappedRef?.type ?: fallbackTransitType
             // 方向判断使用数据库原始类型或 subtype 兜底类型，不受显示语言影响。
             val direction = tuDirectionForType(data[0].toInt() and 0xFF, resolvedType)

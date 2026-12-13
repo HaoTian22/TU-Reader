@@ -948,6 +948,88 @@ class RecordDecoderTest {
         }
     }
 
+    private fun shanghaiRow(code: String, type: String, line: String, station: String) =
+        lntMapping("地铁").copy(
+            cityCode = "2900", cityName = "上海", standard = "TU", transitType = type,
+            deviceCode = "2900$code", lineName = line, stationName = station
+        )
+
+    private fun checkShanghaiRows(cases: Map<String, StationResolution>, conflicts: List<StationResolution>) {
+        TuLineRules.install(TuLineRules.parse(java.io.File("src/main/assets/data/line_rules.json").readText()))
+        try {
+            val rows = cases.values + conflicts
+            val rail = TransitData.TuTransitFamily.RAIL
+            withDeviceMappings(TransitData.tuCandidates(rows, rail), "2900", rail) {
+                withDeviceMappings(rows, "2900") {
+                    for ((hex, row) in cases) {
+                        val record = RecordDecoder.ZoneRecord(0x1E, 1, "TU", hex)
+                        val tx = RecordDecoder.decodeCard("TU", listOf(record), null, 2026).display.single()
+                        assertEquals(hex, row.deviceCode, tx.deviceCode)
+                        assertEquals(row.transitType, tx.transitType)
+                        assertEquals(row.stationName, tx.stationName)
+                        assertEquals(row.lineName, tx.lineName)
+                        assertEquals("2900", tx.cityCode)
+                    }
+                }
+            }
+        } finally {
+            TuLineRules.install(TuLineRules.RuleSet.EMPTY)
+        }
+    }
+
+    @Test
+    fun shanghaiMaglevWinsOverShortMetroSuffix() {
+        checkShanghaiRows(mapOf(
+            "040000000090011814010090000100000000000FA00000038420230818155231290012002900FFFFFFFF000000000000" to
+                shanghaiRow("00900001", "磁浮", "磁浮线", "浦东国际机场"),
+            "0300000000900218320100900002000000000000000000132420230818152313290012002900FFFFFFFF000000000000" to
+                shanghaiRow("00900002", "磁浮", "磁浮线", "龙阳路")
+        ), listOf("0001", "0002").map { shanghaiRow(it, "地铁", "短码", "其他站") })
+    }
+
+    @Test
+    fun shanghaiFerryExactTypeOverridesBusSubtypeAndAmbiguousDevice() {
+        val cases = mapOf(
+            "0600000000303001740221210000011900000001900000000120231004200052290002002900FFFFFFFF000000000000" to
+                shanghaiRow("212100000119", "轮渡", "东复线", "复兴中路渡口"),
+            "0600000000303001800905050000011900000000C80000019120261212170645290002002900FFFFFFFF000000000000" to
+                shanghaiRow("050500000119", "轮渡", "泰公线", "公平路渡口"),
+            "0600000000303000970905060000011900000000C8000000C920261212172924290002002900FFFFFFFF000000000000" to
+                shanghaiRow("050600000119", "轮渡", "泰公线", "泰同栈渡口")
+        )
+        checkShanghaiRows(cases, cases.values.map { it.copy(transitType = "公交") })
+    }
+
+    @Test
+    fun shanghaiNumericBusRequiresShanghaiInstitutionAndDefersToNamedLines() {
+        val hex = "0600004131062629170209810000013800000000C8000015182023081507401729003032303032393030000000000000"
+        val foreign = hex.replace("3032303032393030", "0200588000000000")
+        val foshan = shanghaiRow("0981", "公交", "异地线路", "异地站").copy(cityCode = "5880")
+        val named = shanghaiRow("3004", "公交", "陆家嘴金融城1", "测试站")
+        TuLineRules.install(TuLineRules.parse(java.io.File("src/main/assets/data/line_rules.json").readText()))
+        try {
+            withDeviceMappings(listOf(foshan, named), "2900", TransitData.TuTransitFamily.BUS) {
+                fun decode(raw: String) = RecordDecoder.decodeCard(
+                    "TU", listOf(RecordDecoder.ZoneRecord(0x1E, 1, "TU", raw)), null, 2026
+                ).display.single()
+                val bytes = ApduUtil.hexToBytes(hex)
+                assertEquals("2900", TuLineRules.solve(bytes, null)?.city)
+                val tx = decode(hex)
+                assertEquals("981", tx.lineName)
+                assertEquals("公交", tx.transitType)
+                assertNull(tx.deviceCode)
+                assertEquals(named.lineName, decode(hex.replaceRange(20, 24, "3004")).lineName)
+                assertNull(TuLineRules.solve(ApduUtil.hexToBytes(foreign), null)?.city)
+                assertNull(TuLineRules.match(ApduUtil.hexToBytes(foreign)))
+                for (invalid in listOf("0000", "09AB")) {
+                    assertNull(TuLineRules.match(ApduUtil.hexToBytes(hex.replaceRange(20, 24, invalid))))
+                }
+            }
+        } finally {
+            TuLineRules.install(TuLineRules.RuleSet.EMPTY)
+        }
+    }
+
     private fun tuJourneyRecord(type: Int, subtype: Int, lineStation: String = "00180000"): RecordDecoder.ZoneRecord {
         val data = ByteArray(48)
         data[0] = type.toByte()

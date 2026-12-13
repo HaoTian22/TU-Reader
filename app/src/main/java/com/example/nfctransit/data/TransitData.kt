@@ -322,6 +322,18 @@ object TransitData {
         target: TuLineRules.Target,
         family: TuTransitFamily?
     ): List<Pair<String, List<StationResolution>?>> {
+        // 显式类型的精确键优先于 subtype 推断（上海轮渡也写公交 02）。先按类型筛选，
+        // 避免同码公交与轮渡在预建的无类型索引里一起被去重；keyMatch 仍检查唯一性。
+        val types = target.types
+        if (target.keyMode && types != null && target.family == null) {
+            val prefixes = if (target.byCity) setOf(target.code) + tuPrefixesByCity[target.code].orEmpty().sorted()
+                else setOf(target.code)
+            return prefixes.map { prefix ->
+                prefix to resolutionsByCity[prefix].orEmpty().filter {
+                    acceptsMapping("TU", it) && it.transitType in types && (!target.byCity || it.cityCode == target.code)
+                }
+            }
+        }
         if (!target.byCity) return listOf(target.code to null)
         return (listOf(target.code) + tuPrefixesByCity[target.code].orEmpty().sorted()).distinct().mapNotNull { prefix ->
             candidatesByCityAndFamily[prefix to family].orEmpty()
@@ -589,7 +601,8 @@ object TransitData {
             TuTransitFamily.RAIL -> normalized.contains("地铁") || normalized.contains("城际") ||
                 normalized.contains("轨") || normalized.contains("metro") ||
                 normalized.contains("subway") || normalized.contains("tram") ||
-                normalized.contains("rail") || normalized == "train"
+                normalized.contains("rail") || normalized == "train" ||
+                normalized.contains("磁浮") || normalized.contains("maglev")
         }
     }
 
