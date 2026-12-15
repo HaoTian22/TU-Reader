@@ -7,6 +7,8 @@ import com.example.nfctransit.data.db.AppDatabase
 import com.example.nfctransit.data.db.StationResolution
 import com.example.nfctransit.util.AppLanguage
 import com.google.gson.Gson
+import com.google.gson.stream.JsonReader
+import java.io.Reader
 import java.util.Locale
 import kotlinx.coroutines.runBlocking
 
@@ -66,11 +68,29 @@ object TransitData {
         candidates: List<StationResolution>,
         family: TuTransitFamily?
     ): List<StationResolution> = unambiguousCandidates(candidates.filter { acceptsMapping("TU", it) }, family)
-    private val cityBoundaries = mutableListOf<CityBoundary>()
-    @Volatile
-    private var boundaryVersion: String = "0"
-    // 边界来自 APK 资产（~6.8MB JSON），与站名库无关；只在进程内解析一次，reload 不清空。
-    private var boundariesLoaded = false
+    // 边界与数据库更新无关。缓存命中时只读取 JSON 头部的版本号。
+    private const val BOUNDARY_PATH = "$ROOT/city_boundaries.json"
+    private val boundaryVersion by lazy {
+        try {
+            appContext!!.assets.open(BOUNDARY_PATH).reader().use(::readBoundaryVersion)
+        } catch (e: Exception) {
+            Log.w("TransitData", "City boundary version unavailable", e)
+            "0"
+        }
+    }
+    private val cityBoundaries by lazy {
+        try {
+            appContext!!.assets.open(BOUNDARY_PATH).reader().use { reader ->
+                Gson().fromJson(reader, CityBoundaryAsset::class.java).cities
+                    .filter { it.cityCode.isNotBlank() && it.cityName.isNotBlank() }
+                    .map { IndexedBoundary(it) }
+            }
+        } catch (e: Exception) {
+            Log.w("TransitData", "City boundary asset unavailable", e)
+            emptyList()
+        }
+    }
+
     private val byDeviceCode = mutableMapOf<String, MutableList<StationResolution>>() // 同编号保留所有类型
     // TU 0x18 兜底：去掉城市前缀后的完整 12 位终端号，仅保留协议允许且全库唯一的映射。
     private val byTuFullTerminal = mutableMapOf<String, StationResolution>()
@@ -171,9 +191,16 @@ object TransitData {
         return canonical.takeIf { it in cityInfos } ?: prefix.takeIf { it in cityInfos }
     }
 
-    fun locationDataVersion(): String {
-        ensureLoaded()
-        return boundaryVersion
+    fun locationDataVersion(): String = if (appContext == null) "0" else boundaryVersion
+
+    internal fun readBoundaryVersion(reader: Reader): String {
+        val json = JsonReader(reader)
+        json.beginObject()
+        while (json.hasNext()) {
+            if (json.nextName() == "version") return json.nextString().ifBlank { "0" }
+            json.skipValue()
+        }
+        return "0"
     }
 
     /** 根据站点 GEO、设备 city_id 和卡内声明城市生成实际地点。 */
@@ -190,9 +217,7 @@ object TransitData {
         val longitude = resolution?.longitude
         val latitude = resolution?.latitude
         if (longitude != null && latitude != null && longitude.isFinite() && latitude.isFinite()) {
-            cityBoundaries.firstOrNull { boundary ->
-                boundary.polygons.any { polygon -> pointInPolygon(longitude, latitude, polygon) }
-            }?.let { boundary ->
+            cityBoundaries.firstOrNull { it.contains(longitude, latitude) }?.city?.let { boundary ->
                 val code = cityInfos.entries.firstOrNull { it.value.zh == boundary.cityName }?.key
                     ?: boundary.cityCode
                 return ActualLocation(code, boundary.cityName, LocationSource.STATION_GEO)
@@ -208,6 +233,28 @@ object TransitData {
         }
         val fallback = declaredCityCode?.takeIf { it.isNotBlank() }?.let { canonicalCityCode(it, standard, institutionCity) }
         return ActualLocation(fallback, fallback?.let { cityInfos[it]?.zh ?: it }.orEmpty(), LocationSource.DECLARED_CITY_FALLBACK)
+    }
+
+    // 保留原始城市顺序与射线判定，仅跳过外接矩形以外的点。
+    internal class IndexedBoundary(val city: CityBoundary) {
+        private var west = Double.POSITIVE_INFINITY
+        private var east = Double.NEGATIVE_INFINITY
+        private var south = Double.POSITIVE_INFINITY
+        private var north = Double.NEGATIVE_INFINITY
+
+        init {
+            for (polygon in city.polygons) for (point in polygon) {
+                if (point.size < 2) continue
+                west = minOf(west, point[0])
+                east = maxOf(east, point[0])
+                south = minOf(south, point[1])
+                north = maxOf(north, point[1])
+            }
+        }
+
+        fun contains(lon: Double, lat: Double): Boolean =
+            lon >= west && lon <= east && lat >= south && lat <= north &&
+                city.polygons.any { pointInPolygon(lon, lat, it) }
     }
 
     private fun pointInPolygon(lon: Double, lat: Double, polygon: List<List<Double>>): Boolean {
@@ -614,7 +661,7 @@ object TransitData {
         .filter { expectedFamily == null || matchesTuTransitFamily(it.transitType, expectedFamily) }
         .groupBy { it.deviceCode }
         .values
-        .filter { rows -> rows.map { it.transitType }.distinct().size == 1 }
+        .filter { rows -> rows.all { it.transitType == rows.first().transitType } }
         .flatten()
 
     /** 终端前缀不是城市码；完整终端号跨城市/类型重码时不猜测，深圳 CU 共享规则仍适用。 */
@@ -769,7 +816,7 @@ object TransitData {
         if (originStationId == null || lineName.isBlank()) return null
         ensureLoaded()
         val cityId = byStationId[originStationId]?.cityId ?: return null
-        val normalized = normalizeRouteLineName(lineName)
+        val normalized = normalizeLookupLine(lineName)
         lineColorsByCityAndName[cityId to normalized]?.let { return it }
         return lineColorsByCityAndName.entries
             .asSequence()
@@ -938,22 +985,6 @@ object TransitData {
         )
     }
 
-    private fun loadBoundaries(context: Context) {
-        cityBoundaries.clear()
-        boundaryVersion = "0"
-        try {
-            val asset = context.assets.open("$ROOT/city_boundaries.json")
-            asset.use { input ->
-                val json = input.reader(Charsets.UTF_8).use { it.readText() }
-                val data = Gson().fromJson(json, CityBoundaryAsset::class.java)
-                boundaryVersion = data.version.ifBlank { "0" }
-                cityBoundaries += data.cities.filter { it.cityCode.isNotBlank() && it.cityName.isNotBlank() }
-            }
-        } catch (e: Exception) {
-            Log.w("TransitData", "City boundary asset unavailable", e)
-        }
-    }
-
     /** 在线更新站名映射表后清空内存索引并从新库重新载入（调用方需先完成 DB 文件替换；城市边界资产保留） */
     fun reload() {
         synchronized(loadLock) {
@@ -985,10 +1016,6 @@ object TransitData {
             if (loaded) return@ensureLoaded
             try {
                 val ctx = appContext ?: return@ensureLoaded
-                if (!boundariesLoaded) {
-                    loadBoundaries(ctx)
-                    boundariesLoaded = true
-                }
                 // 线路规则与 transit.db 同周期载入（reload 时一并刷新，独立文件不受库加载失败影响）
                 try {
                     LineRulesStore.load(ctx)
@@ -997,10 +1024,11 @@ object TransitData {
                 }
                 runBlocking {
                     val dao = AppDatabase.get(ctx).transitDao()
-                    for (c in dao.getAllCities()) {
+                    val cities = dao.getAllCities()
+                    for (c in cities) {
                         cityInfos[c.cityCode] = CityInfo(c.cityName, c.cityNameEn)
                     }
-                    val cityCodesById = dao.getAllCities().associate { it.cityId to it.cityCode }
+                    val cityCodesById = cities.associate { it.cityId to it.cityCode }
                     for (mapping in dao.getProtocolCityCodes()) {
                         cityCodesById[mapping.cityId]?.let { code ->
                             protocolCityCodes[mapping.protocol to mapping.code] = code
@@ -1008,19 +1036,21 @@ object TransitData {
                     }
                     val resolutions = dao.getAllResolutions()
                     byTuFullTerminal.putAll(uniqueTuFullTerminals(resolutions))
-                    for (protocol in resolutions.map { cityProtocol(it.standard) }.distinct() - "TU") {
+                    for (protocol in resolutions.mapTo(mutableSetOf()) { cityProtocol(it.standard) } - "TU") {
                         byFullTerminal[protocol] = uniqueFullTerminals(protocol, resolutions)
                     }
+                    val indexedLines = hashSetOf<Long>()
+                    val normalizedNames = hashMapOf<String, String>()
                     for (r in resolutions) {
                         byDeviceCode.getOrPut(r.deviceCode, ::mutableListOf).add(r)
                         r.stationId?.let { byStationId[it] = r }
                         r.lineId?.let { lid -> r.stationId?.let { byLineStationId[lid to it] = r } }
-                        if (!r.lineColor.isNullOrBlank()) {
+                        if (!r.lineColor.isNullOrBlank() && r.lineId != null && indexedLines.add(r.lineId)) {
                             r.lineName?.takeIf { it.isNotBlank() }?.let { name ->
-                                lineColorsByCityAndName.putIfAbsent(r.cityId to normalizeRouteLineName(name), r.lineColor)
+                                lineColorsByCityAndName.putIfAbsent(r.cityId to normalizeLookupLine(name), r.lineColor)
                             }
                             r.lineNameEn?.takeIf { it.isNotBlank() }?.let { name ->
-                                lineColorsByCityAndName.putIfAbsent(r.cityId to normalizeRouteLineName(name), r.lineColor)
+                                lineColorsByCityAndName.putIfAbsent(r.cityId to normalizeLookupLine(name), r.lineColor)
                             }
                         }
                         byCombinedZh["${r.lineName ?: ""} ${r.stationName ?: ""}".trim()] = r
@@ -1034,14 +1064,13 @@ object TransitData {
                         if (!r.stationNameEn.isNullOrEmpty()) {
                             byStationNameEn.putIfAbsent(r.stationNameEn, r)
                         }
-                        sequenceOf(r.stationName, r.stationNameEn)
-                            .filterNotNull()
-                            .map(::normalizeLookupName)
-                            .filter(String::isNotEmpty)
-                            .distinct()
-                            .forEach { name ->
-                                byNormalizedStationName.getOrPut(name, ::mutableListOf).add(r)
-                            }
+                        // 反查只使用带坐标的行。同站多终端复用规范化结果，保留候选顺序。
+                        if (r.longitude != null && r.latitude != null) {
+                            val zh = r.stationName?.let { normalizedNames.getOrPut(it) { normalizeLookupName(it) } }
+                            val en = r.stationNameEn?.let { normalizedNames.getOrPut(it) { normalizeLookupName(it) } }
+                            if (!zh.isNullOrEmpty()) byNormalizedStationName.getOrPut(zh, ::mutableListOf).add(r)
+                            if (!en.isNullOrEmpty() && en != zh) byNormalizedStationName.getOrPut(en, ::mutableListOf).add(r)
+                        }
                         resolutionsByCity.getOrPut(r.deviceCode.take(4), ::mutableListOf).add(r)
                         if (acceptsMapping("TU", r)) {
                             tuPrefixesByCity.getOrPut(r.cityCode, ::mutableSetOf).add(r.deviceCode.take(4))
@@ -1060,13 +1089,6 @@ object TransitData {
             }
         }
     }
-
-    private fun normalizeRouteLineName(value: String): String = value
-        .lowercase(Locale.ROOT)
-        .replace(Regex("[（(].*?[）)]"), "")
-        .replace("轨道交通", "")
-        .replace("地铁", "")
-        .replace(Regex("[\\s·•_\\-]"), "")
 
     /** 加载 IIN -> 卡名映射（cardname-tu.csv），Name 列非空的才入库 */
     private fun loadCardNames() {

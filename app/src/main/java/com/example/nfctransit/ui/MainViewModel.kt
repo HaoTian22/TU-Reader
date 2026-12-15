@@ -88,6 +88,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -573,7 +574,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** 启动加载：从 DataStore + Room 用户库恢复；每张卡优先读上次的 UI 构建缓存，无缓存/失效再重建 */
-    private suspend fun restore() {
+    private suspend fun restore() = coroutineScope {
+        val startedAt = SystemClock.elapsedRealtime()
         try {
             // 安装/升级后只清理一次 UI 构建缓存；普通重启沿用缓存。
             val app = getApplication<Application>()
@@ -585,9 +587,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // 首次进入版本追踪时初始化 db_version；须在 createFromAsset 拷贝前执行，
             // 才能区分「全新安装（无库）」与「老库升级（库已存在）」。
             AppPreferences.initDbVersion(getApplication())
-            withContext(Dispatchers.IO) { TransitOverrideImporter.import(app) }
-            // 预热站名索引（2.7 万行）到内存：后台加载，避免首次读卡/首屏渲染时才在主线程加载
-            withContext(Dispatchers.Default) { TransitData.warmup() }
+            // 用户库与映射库独立。纠错必须先于索引，缓存校验必须等映射库完成版本检查。
+            val mapping = launch(Dispatchers.IO) {
+                TransitOverrideImporter.import(app)
+                TransitData.warmup()
+                Log.d("Startup", "Transit mapping ready in ${SystemClock.elapsedRealtime() - startedAt} ms")
+            }
             _debugMode.value = repo.isDebugMode()
             _playbackHaptics.value = repo.isPlaybackHaptics()
             _playbackSound.value = repo.isPlaybackSound()
@@ -622,7 +627,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     repo.updateCardColors(card.cardId, migrated.first, migrated.second)
                     card.copy(gradientStartColor = migrated.first, gradientEndColor = migrated.second)
                 }
-            if (cards.isEmpty()) return
+            mapping.join()
+            if (cards.isEmpty()) return@coroutineScope
             val order = repo.getCardOrder()
             val selectedId = repo.getSelectedCardId()
             val sortMode = repo.getCardSortMode()
@@ -659,6 +665,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else 0
             selectCardByIndex(idx)
         } finally {
+            Log.d("Startup", "Restore finished in ${SystemClock.elapsedRealtime() - startedAt} ms")
             _isRestoring.value = false
         }
     }
