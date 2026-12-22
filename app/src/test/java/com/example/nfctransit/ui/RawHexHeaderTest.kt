@@ -5,7 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class RawHexHeaderTest {
-    // 5882 卡（岭南通 + TU 双协议）实际读到的应用
+    // 岭南通 + TU 双协议应用 header 格式
     @Test fun headerNamesTheApplicationAfterTheProtocol() {
         assertEquals(
             "SFI 0x15  LNP (PAY.APPY)  Rec 0",
@@ -32,7 +32,7 @@ class RawHexHeaderTest {
         assertEquals("SFI 0x18", RawHexFormatter.blockTitle(0x18, "", null))
     }
 
-    // 5882 卡 TU 应用实际读到的 0x19 rec1 / 0x17
+    // 合成 TU 应用 0x19 rec1 / 0x17 数据
     private val tuStats = "012E" + "00".repeat(46)
     private val tuManagement = "000001565800581000010100" + "00".repeat(48)
 

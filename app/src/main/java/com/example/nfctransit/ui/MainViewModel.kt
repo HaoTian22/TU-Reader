@@ -2027,19 +2027,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _periodRange.value = "$start ~ ${end.substring(5)}"
             txns.filter { it.date in start..end }
         }
-        _topStations.value = computeTopStations(periodTxns)
-        _topLines.value = computeTopLines(periodTxns)
+        val classification = classifyTransactionsForStats(txns)
+        _topStations.value = computeTopStations(periodTxns, classification)
+        _topLines.value = computeTopLines(periodTxns, classification)
         // 金额类统计只统计所选币种；次数/排行不涉及金额，仍用全部交易
         val currency = _statsCurrency.value ?: "¥"
         val moneyTxns = periodTxns.filter { it.currency == currency }
         _dailySpending.value = computeDailySpending(moneyTxns, currentPeriod, start, end).map { it.copy(currency = currency) }
         _categorySpending.value = computeCategorySpending(moneyTxns).map { it.copy(currency = currency) }
         _citySpending.value = computeCitySpending(moneyTxns).map { it.copy(currency = currency) }
-        _customChart.value = computeCustomChart(periodTxns, _customChartConfig.value ?: CustomChartConfig(), currency, start, end)
-        _statsSummary.value = computeStatsSummary(moneyTxns, start, end).copy(
-            rideCount = periodTxns.count { (it.transitType == "地铁" || it.transitType == "公交") && it.amountYuan > 0 },
-            currency = currency
-        )
+        _customChart.value = computeCustomChart(periodTxns, _customChartConfig.value ?: CustomChartConfig(), currency, start, end, classification)
+        _statsSummary.value = computeStatsSummary(moneyTxns, periodTxns, start, end, classification).copy(currency = currency)
     }
 
     /** 展示层合并（identity + 时间/金额/终端号/类型），内容不同但同一笔跨应用交易也只显示一条。 */
@@ -2195,52 +2193,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun computeTopStations(uiTxns: List<UiTransaction>): List<StationStat> =
-        computeTopStationsForStats(uiTxns)
+    private fun computeTopStations(
+        uiTxns: List<UiTransaction>,
+        classification: StatsClassification
+    ): List<StationStat> = computeTopStationsForStats(uiTxns, classification)
 
-    private fun computeTopLines(uiTxns: List<UiTransaction>): List<LineStat> {
-        // 以 (城市, 线路) 为 key：不同城市的同名线路（如多地都有"1号线"）分开统计
-        val counts = mutableMapOf<Pair<String, String>, Int>()
-        val colors = mutableMapOf<Pair<String, String>, String?>()
-        for (t in uiTxns) {
-            // 充值/无金额旅程事件不是乘车记录，不统计线路
-            if (t.typeHex == "02" || t.amountYuan <= 0) continue
-            val lineName = t.lineName
-            if (lineName.isNotEmpty() && lineName != "—" && lineName != "未知") {
-                val key = t.cityName to lineName
-                counts[key] = (counts[key] ?: 0) + 1
-                // 记录该线路颜色（首个非空值，供药丸着色）
-                if (colors[key] == null && !t.lineColor.isNullOrBlank()) colors[key] = t.lineColor
-            }
-        }
-        val max = counts.values.maxOrNull() ?: 1
-        return counts.entries.sortedByDescending { it.value }
-            .take(5)
-            .map { LineStat(it.key.second, it.value, it.value.toFloat() / max, it.key.first, colors[it.key]) }
-    }
+    private fun computeTopLines(
+        uiTxns: List<UiTransaction>,
+        classification: StatsClassification
+    ): List<LineStat> = computeTopLinesForStats(uiTxns, classification)
 
     /**
      * 日均消费分母：窗口内从起点到今天（含今天）的天数，把没有消费（金额 0）的日期也算上；
      * 过去周期（offset != 0）整段都在今天之前，取整个窗口；无窗口时回退到有记录的天数。
      */
     private fun computeStatsSummary(
-        uiTxns: List<UiTransaction>,
+        moneyTxns: List<UiTransaction>,
+        periodTxns: List<UiTransaction>,
         winStart: String,
-        winEnd: String
+        winEnd: String,
+        classification: StatsClassification
     ): StatsSummary {
-        val totalSpending = uiTxns.filter { !it.amountText.startsWith("+") }.sumOf { it.amountYuan }
-        // 乘车次数只统计有金额的乘车记录（1E 进站/出站事件 ¥0 不单独算一次）
-        val rideCount = uiTxns.filter {
-            (it.transitType == "地铁" || it.transitType == "公交") && it.amountYuan > 0
-        }.size
         val dayCount = if (winStart.isNotEmpty() && winEnd.isNotEmpty()) {
             val today = dayFmt.format(Date())
             val effectiveEnd = if (winEnd < today) winEnd else today
             if (winStart <= effectiveEnd) daysBetween(winStart, effectiveEnd) else 1
         } else {
-            uiTxns.map { it.date }.distinct().size.coerceAtLeast(1)
+            moneyTxns.map { it.date }.distinct().size.coerceAtLeast(1)
         }
-        return StatsSummary(totalSpending, rideCount, totalSpending / dayCount)
+        return computeStatsSummaryForStats(moneyTxns, periodTxns, dayCount, classification)
     }
 
     /** 两个日期（含首尾）之间的天数，yyyy-MM-dd */
@@ -2436,11 +2417,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 }
 
-internal fun computeTopStationsForStats(uiTxns: List<UiTransaction>): List<StationStat> {
-    // 0 元进/出站旅程事件也代表一次车站访问，应纳入最常去车站统计。
+internal fun computeTopStationsForStats(
+    uiTxns: List<UiTransaction>,
+    classification: StatsClassification = classifyTransactionsForStats(uiTxns)
+): List<StationStat> {
+    // 0 元进/出站及 0 元公交乘车均代表一次车站访问，纳入最常去车站统计；排除充值、票务处理及零售消费。
     val counts = mutableMapOf<Pair<String, String>, Int>()
     for (t in uiTxns) {
-        if (t.typeHex == "02" || (t.amountYuan <= 0 && t.direction == null)) continue
+        if (!classification.countsAsStationVisit(t)) continue
         val name = t.stationName
         if (name.isNotEmpty() && name != "未知" &&
             !name.startsWith("轨道交通") && !name.startsWith("公共交通") && !name.startsWith("广州公交")) {
@@ -2452,6 +2436,43 @@ internal fun computeTopStationsForStats(uiTxns: List<UiTransaction>): List<Stati
     return counts.entries.sortedByDescending { it.value }
         .take(5)
         .map { StationStat(it.key.second, it.value, it.value.toFloat() / max, it.key.first) }
+}
+
+internal fun computeTopLinesForStats(
+    uiTxns: List<UiTransaction>,
+    classification: StatsClassification = classifyTransactionsForStats(uiTxns)
+): List<LineStat> {
+    // 以 (城市, 线路) 为 key：不同城市的同名线路（如多地都有"1号线"）分开统计
+    val counts = mutableMapOf<Pair<String, String>, Int>()
+    val colors = mutableMapOf<Pair<String, String>, String?>()
+    for (t in uiTxns) {
+        if (!classification.countsAsRide(t)) continue
+        val lineName = t.lineName
+        if (lineName.isNotEmpty() && lineName != "—" && lineName != "未知") {
+            val key = t.cityName to lineName
+            counts[key] = (counts[key] ?: 0) + 1
+            // 记录该线路颜色（首个非空值，供药丸着色）
+            if (colors[key] == null && !t.lineColor.isNullOrBlank()) colors[key] = t.lineColor
+        }
+    }
+    val max = counts.values.maxOrNull() ?: 1
+    return counts.entries.sortedByDescending { it.value }
+        .take(5)
+        .map { LineStat(it.key.second, it.value, it.value.toFloat() / max, it.key.first, colors[it.key]) }
+}
+
+internal fun computeStatsSummaryForStats(
+    moneyTxns: List<UiTransaction>,
+    periodTxns: List<UiTransaction>,
+    dayCount: Int,
+    classification: StatsClassification = classifyTransactionsForStats(periodTxns)
+): StatsSummary {
+    val totalSpending = moneyTxns.filter {
+        !it.amountText.startsWith("+") && it.typeHex != "02" && it.amountYuan > 0
+    }.sumOf { it.amountYuan }
+    val rideCount = periodTxns.count { classification.countsAsRide(it) }
+    val safeDays = dayCount.coerceAtLeast(1)
+    return StatsSummary(totalSpending, rideCount, totalSpending / safeDays)
 }
 
 /** 可能与八达通同卡（联名卡）的 ISO 侧卡型：读完后再短暂轮询 FeliCa。 */

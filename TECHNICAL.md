@@ -42,9 +42,10 @@ python tools/download_transit_db.py
 由于本机无 Gradle Wrapper 和 JAVA_HOME，使用以下命令构建：
 
 ```bash
-export JAVA_HOME="C:/Users/Hao_T/.gradle/jdks/eclipse_adoptium-17-amd64-windows.2"
+export GRADLE_USER_HOME="D:/Code/Android/.gradle"
+export JAVA_HOME="D:/Code/Android/.gradle/jdks/eclipse_adoptium-17-amd64-windows.2"
 export PATH="$JAVA_HOME/bin:$PATH"
-/c/Users/Hao_T/.gradle/wrapper/dists/gradle-9.6.1-bin/4ticwg1pgcbps2hj28r8so764/gradle-9.6.1/bin/gradle :app:assembleDebug --console=plain
+/d/Code/Android/.gradle/wrapper/dists/gradle-9.6.1-bin/4ticwg1pgcbps2hj28r8so764/gradle-9.6.1/bin/gradle :app:assembleDebug --console=plain
 ```
 
 ### 腾讯地图 WebService SN 配置

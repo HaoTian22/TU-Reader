@@ -10,7 +10,6 @@ import com.example.nfctransit.model.StatsDimension
 import com.example.nfctransit.model.StatsMetric
 import com.example.nfctransit.model.UiTransaction
 import com.example.nfctransit.model.currency
-import com.example.nfctransit.model.isSpending
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -71,7 +70,8 @@ private fun weekdayIndex(date: String): Int? = try {
 
 /**
  * 自定义图表聚合（类似 Google Analytics 探索报告：一个维度 × 三个指标）。
- * - 乘车次数统计全部有金额的非充值记录；消费/平均票价只统计所选币种（不同币种不可相加）。
+ * - 乘车次数与平均票价分母统计全部付费消费/乘车及 0 元完成乘车（如换乘减免 0 元公交、配对 0 元出站），
+ *   排除充值、0 元进站、票务处理及 0 元零售消费；消费/平均票价只统计所选币种（不同币种不可相加）。
  * - 图表分组：时间类维度保持自然顺序并补 0（星期 7 格、时段 24 格、月份/日期连续：
  *   有统计周期时覆盖整个周期（当前周期截至今天），全部时间则取首末之间）；
  *   类别维度按所选指标降序，超出图表上限的部分（可相加指标）合并为"其他"。
@@ -83,13 +83,14 @@ internal fun computeCustomChart(
     config: CustomChartConfig,
     currency: String,
     start: String = "",
-    end: String = ""
+    end: String = "",
+    classification: StatsClassification = classifyTransactionsForStats(txns)
 ): CustomChartData {
     val metric = config.metric
     val groups = linkedMapOf<GroupKey, MetricValues>()
     val lineColors = mutableMapOf<GroupKey, String>()
     for (t in txns) {
-        if (!t.isSpending || t.typeHex == "02") continue
+        if (!classification.countsInCustomChart(t)) continue
         val k = t.groupKey(config.dimension) ?: continue
         val money = t.currency == currency
         groups[k] = (groups[k] ?: MetricValues()) +

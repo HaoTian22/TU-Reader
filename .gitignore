@@ -17,3 +17,5 @@ tools/*_cache/
 /.env
 /app/src/main/assets/data/transit.db
 /app/src/main/assets/data/transit.db.version
+# Local-only regression tests containing real card dumps or personal travel records
+/app/src/testLocal/

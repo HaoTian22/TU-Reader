@@ -7,8 +7,8 @@ NFC 交通卡读取器（交通联合卡 / 深圳通 / 岭南通 / 苏州 / 成�
 本机无 gradle wrapper jar、无 JAVA_HOME，直接用缓存 Gradle 构建：
 
 ```bash
-export JAVA_HOME="C:/Users/Hao_T/.gradle/jdks/eclipse_adoptium-17-amd64-windows.2" && export PATH="$JAVA_HOME/bin:$PATH"
-/c/Users/Hao_T/.gradle/wrapper/dists/gradle-9.6.1-bin/4ticwg1pgcbps2hj28r8so764/gradle-9.6.1/bin/gradle :app:assembleDebug --console=plain
+export GRADLE_USER_HOME="D:/Code/Android/.gradle" JAVA_HOME="D:/Code/Android/.gradle/jdks/eclipse_adoptium-17-amd64-windows.2" && export PATH="$JAVA_HOME/bin:$PATH"
+/d/Code/Android/.gradle/wrapper/dists/gradle-9.6.1-bin/4ticwg1pgcbps2hj28r8so764/gradle-9.6.1/bin/gradle :app:assembleDebug --console=plain
 ```
 
 ## 两套数据库
@@ -47,5 +47,11 @@ export JAVA_HOME="C:/Users/Hao_T/.gradle/jdks/eclipse_adoptium-17-amd64-windows.
 站名纠错公开上传端点（`FeedbackUploader` → `POST /v1/overrides`，URL 为 `BuildConfig.FEEDBACK_UPLOAD_URL`）。**纯标准库 http.server，零第三方依赖**（此前 FastAPI 栈占 ~40MB+ 私有内存，现 ~17MB，docker-compose 另有 64MB 硬上限）。数据仅落 `server/data/overrides.json`（Docker volume）：按 `device_code|transit_type` 定位，每条记录包含 `csv` 字符串（`Prefix,Code,Type,Line,Station`，无表头）及协议、地区元数据。按全新服务器部署，无旧格式迁移。格式见 `server/README.md`。校验语义集中在 `app.py#parse_override`；测试 `python -m pytest server/tests`（仅 pytest 一个开发依赖）。
 
 反馈上传的 `locationSource` 必填，仅允许 `AUTO`（本次纠错保留自动填充的地区）或 `MANUAL`（本次纠错输入/重新选择过地区）。两处纠错入口都跟踪城市编辑动作；只改线路或站名保持 `AUTO`，手动选回原城市仍为 `MANUAL`。客户端内部 `LocationSource` 的定位精度枚举继续用于地图/行程，上传使用独立的 `FeedbackLocationSource`。
+
+## 测试数据与隐私
+
+含个人出行记录、真实卡号、真实实卡 APDU/交易原文的测试统一放到已被 `.gitignore` 忽略的 `app/src/testLocal/java/`，**保持原始真实数据不变**（不要为了放进主仓库而篡改/伪造实卡测试数据，以免掩盖真实问题）。
+
+主仓库测试目录（`app/src/test/`、`server/tests/`、`tools/tests/`）仅保留不含个人记录或真实卡数据的纯逻辑单测；`app/build.gradle` 在 `app/src/testLocal/java/` 存在时自动纳入 `:app:testDebugUnitTest`，CI 和干净仓库无需此目录。
 
 > 记忆：build 环境见 `memory/build-env-java-gradle.md`；transit.db 来源/更新见 `memory/transit-db-source.md`、`memory/transit-db-ota-update.md`。
