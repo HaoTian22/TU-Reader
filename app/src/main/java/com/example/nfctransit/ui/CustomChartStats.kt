@@ -44,7 +44,11 @@ internal fun transitTypeColor(type: String): Int = when (type) {
 /** 分组键（含线路/车站所属城市）；null = 该交易不参与此维度 */
 private data class GroupKey(val key: String, val city: String = "")
 
-private fun UiTransaction.groupKey(dimension: StatsDimension): GroupKey? = when (dimension) {
+private fun UiTransaction.groupKey(
+    dimension: StatsDimension,
+    cardMetaByTxn: Map<UiTransaction, CardChartMeta>
+): GroupKey? = when (dimension) {
+    StatsDimension.CARD -> cardMetaByTxn[this]?.let { GroupKey(it.cardId) }
     StatsDimension.TYPE -> GroupKey(transitType)
     StatsDimension.CITY -> GroupKey(cityName)
     StatsDimension.LINE -> lineName.takeIf { it.isNotEmpty() && it != "—" && it != "未知" }
@@ -84,18 +88,23 @@ internal fun computeCustomChart(
     currency: String,
     start: String = "",
     end: String = "",
-    classification: StatsClassification = classifyTransactionsForStats(txns)
+    classification: StatsClassification = classifyTransactionsForStats(txns),
+    cardMetaByTxn: Map<UiTransaction, CardChartMeta> = emptyMap()
 ): CustomChartData {
     val metric = config.metric
     val groups = linkedMapOf<GroupKey, MetricValues>()
     val lineColors = mutableMapOf<GroupKey, String>()
+    val cardMetaByKey = mutableMapOf<GroupKey, CardChartMeta>()
     for (t in txns) {
         if (!classification.countsInCustomChart(t)) continue
-        val k = t.groupKey(config.dimension) ?: continue
+        val k = t.groupKey(config.dimension, cardMetaByTxn) ?: continue
         val money = t.currency == currency
         groups[k] = (groups[k] ?: MetricValues()) +
             MetricValues(1, if (money) t.amountYuan else 0.0, if (money) 1 else 0)
         if (k !in lineColors && !t.lineColor.isNullOrBlank()) t.lineColor?.let { lineColors[k] = it }
+        if (config.dimension == StatsDimension.CARD && k !in cardMetaByKey) {
+            cardMetaByTxn[t]?.let { cardMetaByKey[k] = it }
+        }
     }
     val totals = groups.values.fold(MetricValues()) { acc, v -> acc + v }
     if (groups.isEmpty()) return CustomChartData(config, totals = totals, currency = currency)
@@ -105,6 +114,8 @@ internal fun computeCustomChart(
     var paletteIndex = 0
     val colors = byValue.associateWith { k ->
         when {
+            config.dimension == StatsDimension.CARD && cardMetaByKey[k] != null ->
+                cardMetaByKey.getValue(k).color
             config.dimension == StatsDimension.TYPE -> transitTypeColor(k.key)
             config.dimension == StatsDimension.LINE && lineColors[k] != null ->
                 runCatching { Color.parseColor(lineColors[k]) }.getOrNull() ?: CHART_PALETTE[paletteIndex++ % CHART_PALETTE.size]
@@ -146,7 +157,8 @@ internal fun computeCustomChart(
                 barPercent = (v / max).toFloat(),
                 color = colors[k] ?: OTHER_COLOR,
                 cityName = k.city,
-                lineColor = lineColors[k]
+                lineColor = lineColors[k],
+                displayName = if (config.dimension == StatsDimension.CARD) cardMetaByKey[k]?.label.orEmpty() else ""
             )
         }
     }

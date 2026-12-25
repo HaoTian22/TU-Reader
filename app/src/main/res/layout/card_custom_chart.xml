@@ -114,13 +114,10 @@
                 tools:text="¥1179.66" />
         </LinearLayout>
 
-        <LinearLayout
+        <com.example.nfctransit.ui.SlidingTabBar
             android:id="@+id/chartTypeGroup"
             android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_chip_default"
-            android:orientation="horizontal"
-            android:padding="3dp" />
+            android:layout_height="wrap_content" />
     </LinearLayout>
 
     <com.example.nfctransit.ui.AxisChartView

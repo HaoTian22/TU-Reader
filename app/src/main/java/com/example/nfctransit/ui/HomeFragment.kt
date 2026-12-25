@@ -63,11 +63,21 @@ class HomeFragment : Fragment(R.layout.fragment_home) {
         super.onViewCreated(view, savedInstanceState)
 
         setupOldDataImport()
-        binding.btnSettings.typeface =
-            Typeface.createFromAsset(requireContext().assets, "fonts/fa-solid-900.otf")
+        val fa = Typeface.createFromAsset(requireContext().assets, "fonts/fa-solid-900.otf")
+        binding.btnSettings.typeface = fa
+        binding.iconOverviewStats.typeface = fa
+        binding.iconOverviewChevron.typeface = fa
         binding.btnSettings.setOnClickListener {
             capturePredictiveBackSnapshot()
             findNavController().navigate(R.id.action_home_to_settings)
+        }
+        binding.overviewTab.setOnClickListener {
+            if (findNavController().currentDestination?.id != R.id.homeFragment) return@setOnClickListener
+            collapseFocus {
+                viewModel.enterOverviewStats()
+                capturePredictiveBackSnapshot()
+                findNavController().navigate(R.id.action_home_to_overviewStats)
+            }
         }
         binding.btnAddCard.setOnClickListener {
             AppDialogs.confirm(
@@ -448,10 +458,16 @@ class HomeFragment : Fragment(R.layout.fragment_home) {
 
     private fun renderWallet(cards: List<UiCard>) {
         // 总余额合计各卡上的人民币钱包（含澳门通/八达通联名卡上的 TU 钱包）；外币余额只在各自卡面显示
-        val totalFen = cards.sumOf { card ->
-            viewModel.walletBalances(card.id).filter { CardProfiles.currencySymbol(it.protocol) == "¥" }.sumOf { it.balanceFen }
+        val rmbByCard = cards.associate { card ->
+            card.id to viewModel.walletBalances(card.id)
+                .filter { CardProfiles.currencySymbol(it.protocol) == "¥" }
+                .sumOf { it.balanceFen }
         }
+        val totalFen = rmbByCard.values.sum()
         binding.tvTotalBalance.text = "¥${String.format("%.2f", totalFen / 100.0)}"
+        val proportions = computeBalanceProportions(cards, rmbByCard, viewModel.cardChartColorsMap())
+        hasMultiBalanceProportions = proportions.size >= 2
+        binding.overviewBalanceBar.setSegments(proportions)
         applyTotalBalanceVisibility()
         binding.tvCardCount.text = resources.getQuantityString(R.plurals.home_card_count, cards.size, cards.size)
 
@@ -531,18 +547,15 @@ class HomeFragment : Fragment(R.layout.fragment_home) {
     private var peeks = IntArray(0)
     private var baseShadowHeights = FloatArray(0)
 
-    /** 设置页「卡片管理 → 显示总余额」：关闭时隐藏总余额，卡片数左移顶替其位置 */
+    private var hasMultiBalanceProportions = false
+
+    /** 设置页「卡片管理 → 显示总余额」：关闭时隐藏总余额、分隔线与余额占比条 */
     private fun applyTotalBalanceVisibility() {
         val b = _binding ?: return
         val show = HomePrefs.showTotalBalance(requireContext())
         b.totalBalanceGroup.visibility = if (show) View.VISIBLE else View.GONE
-        (b.cardCountGroup.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
-            val start = if (show) 32.dpToPx() else 0
-            if (lp.marginStart != start) {
-                lp.marginStart = start
-                b.cardCountGroup.layoutParams = lp
-            }
-        }
+        b.overviewDivider.visibility = if (show) View.VISIBLE else View.GONE
+        b.overviewBalanceBar.visibility = if (show && hasMultiBalanceProportions) View.VISIBLE else View.GONE
     }
 
     /**

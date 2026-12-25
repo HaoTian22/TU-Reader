@@ -70,7 +70,7 @@ class CardHomeFragment : Fragment(R.layout.fragment_card_home) {
         binding.actionTransactions.setOnClickListener { go(R.id.action_cardHome_to_transactionList) }
         // 迷你图固定为"本周"，跳转统计页也默认"本周"视图，保持一致
         val openWeekStats = View.OnClickListener {
-            viewModel.setStatsPeriod(StatsPeriods.WEEK)
+            viewModel.enterSingleCardStats(StatsPeriods.WEEK)
             go(R.id.action_cardHome_to_stats)
         }
         binding.actionStats.setOnClickListener(openWeekStats)

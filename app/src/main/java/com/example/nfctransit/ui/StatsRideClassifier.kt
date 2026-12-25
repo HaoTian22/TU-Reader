@@ -28,6 +28,21 @@ internal class StatsClassification(
         StatsRideRole.COMPLETED_RIDE, StatsRideRole.ENTRY_ONLY -> true
         else -> false
     }
+
+    internal fun copyRolesInto(target: IdentityHashMap<UiTransaction, StatsRideRole>) {
+        target.putAll(roles)
+    }
+}
+
+/** 多卡总览分类：逐卡独立分类后再合并，避免卡 A 的 0 元进站与卡 B 的出站误配对 */
+internal fun classifyMultiCardTransactionsForStats(
+    txnsByCard: Collection<List<UiTransaction>>
+): StatsClassification {
+    val merged = IdentityHashMap<UiTransaction, StatsRideRole>()
+    for (cardTxns in txnsByCard) {
+        classifyTransactionsForStats(cardTxns).copyRolesInto(merged)
+    }
+    return StatsClassification(merged)
 }
 
 private const val MAX_GATED_TRIP_MS = 4 * 60 * 60 * 1000L

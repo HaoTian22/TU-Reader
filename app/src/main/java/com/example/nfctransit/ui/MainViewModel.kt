@@ -58,10 +58,12 @@ import com.example.nfctransit.data.repo.sharesCardIdentity
 import com.example.nfctransit.data.route.RouteCacheStore
 import com.example.nfctransit.data.route.TransitRouteRepository
 import com.example.nfctransit.model.CanonicalTransaction
+import com.example.nfctransit.model.CardCountSegment
 import com.example.nfctransit.model.CardPalette
 import com.example.nfctransit.model.CategorySpending
 import com.example.nfctransit.model.CustomChartConfig
 import com.example.nfctransit.model.CustomChartData
+import com.example.nfctransit.model.StatsDimension
 import com.example.nfctransit.model.CityDiscountUi
 import com.example.nfctransit.model.DailySpending
 import com.example.nfctransit.model.DiscountRegistry
@@ -425,8 +427,64 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _statsCurrency = MutableLiveData("¥")
     val statsCurrency: LiveData<String> = _statsCurrency
     private val statsCurrencyByCard = mutableMapOf<String, String>()
+    private var overviewStatsCurrency: String? = null
+
+    /** 总览统计模式状态：null 表示全选 */
+    private var statsOverviewMode = false
+    private var overviewCardSelection: Set<String>? = null
+    private val _overviewSelectedCardIds = MutableLiveData<Set<String>>(emptySet())
+    val overviewSelectedCardIds: LiveData<Set<String>> = _overviewSelectedCardIds
+    private val _cardSpending = MutableLiveData<List<CategorySpending>>(emptyList())
+    val cardSpending: LiveData<List<CategorySpending>> = _cardSpending
+    private val _cardChartColors = MutableLiveData<Map<String, Int>>(emptyMap())
+    val cardChartColors: LiveData<Map<String, Int>> = _cardChartColors
+
+    fun cardChartColorsMap(): Map<String, Int> =
+        assignCardChartColors(cardEntities.map(::uiCard), Palette.isDark)
+
+    /** 从首页总览入口进入：默认全选所有卡、本周周期 */
+    fun enterOverviewStats() {
+        statsOverviewMode = true
+        overviewCardSelection = null
+        currentPeriod = StatsPeriods.WEEK
+        _statsPeriod.value = StatsPeriods.WEEK
+        currentOffset = 0
+        _periodOffset.value = 0
+        emitStatsForSelected()
+    }
+
+    /** 从单卡页面进入统计：关闭总览模式并切到指定周期 */
+    fun enterSingleCardStats(period: String = StatsPeriods.WEEK) {
+        statsOverviewMode = false
+        setStatsPeriod(period)
+    }
+
+    /** 页面重建/返回时同步统计模式，保留当前周期与卡片筛选 */
+    fun ensureStatsMode(overview: Boolean) {
+        if (statsOverviewMode != overview) {
+            statsOverviewMode = overview
+            emitStatsForSelected()
+        } else if (overview) {
+            emitStatsForSelected()
+        }
+    }
+
+    /** 总览模式更新纳入统计的卡片集合 */
+    fun setOverviewSelectedCardIds(ids: Set<String>) {
+        val allIds = cardEntities.map { it.cardId }.toSet()
+        val filtered = ids.intersect(allIds)
+        overviewCardSelection = if (filtered.size == allIds.size) null else filtered
+        _overviewSelectedCardIds.value = filtered
+        if (statsOverviewMode) emitStatsForSelected()
+    }
 
     fun setStatsCurrency(currency: String) {
+        if (statsOverviewMode) {
+            overviewStatsCurrency = currency
+            _statsCurrency.value = currency
+            emitStatsForSelected()
+            return
+        }
         val index = _selectedIndex.value ?: return
         val cardId = cardEntities.getOrNull(index)?.cardId ?: return
         statsCurrencyByCard[cardId] = currency
@@ -743,9 +801,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         backgroundRebuildJob = viewModelScope.launch {
             for (card in rest) {
                 rebuildCard(card, dbVersion)
-                // 后台期间切到了这张卡：用新状态刷新
-                if (cardEntities.getOrNull(_selectedIndex.value ?: -1)?.cardId == card.cardId) {
-                    emitCardData(card.cardId)
+                // 后台期间切到了这张卡或处于总览模式：用新状态刷新
+                if (statsOverviewMode || cardEntities.getOrNull(_selectedIndex.value ?: -1)?.cardId == card.cardId) {
+                    emitCardData(cardEntities.getOrNull(_selectedIndex.value ?: -1)?.cardId ?: card.cardId)
                 }
             }
         }
@@ -1092,9 +1150,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         emitStatsForSelected()
     }
 
-    /** 当前选中卡的交易日期范围（最早, 最晚）；无有效日期返回 null */
-    fun selectedCardDateBounds(): Pair<String, String>? =
-        allTimeSpan(_allTransactions.value.orEmpty()).takeIf { it.first.isNotEmpty() && it.second.isNotEmpty() }
+    /** 当前选中卡（或总览模式下当前勾选卡片）的交易日期范围（最早, 最晚）；无有效日期返回 null */
+    fun selectedCardDateBounds(): Pair<String, String>? {
+        val txns = if (statsOverviewMode) {
+            val allIds = cardEntities.map { it.cardId }.toSet()
+            val activeIds = overviewCardSelection?.intersect(allIds) ?: allIds
+            cardEntities.filter { it.cardId in activeIds }.flatMap(::uiTransactionsForCard)
+        } else {
+            _allTransactions.value.orEmpty()
+        }
+        return allTimeSpan(txns).takeIf { it.first.isNotEmpty() && it.second.isNotEmpty() }
+    }
 
     /** 上一期/下一期（delta=±1），仅本周/本月/本年有意义 */
     fun shiftPeriod(delta: Int) {
@@ -1133,11 +1199,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) { repo.setCurrentTripRouteDisplayMode(mode) }
     }
 
+    private fun uiTransactionsForCard(card: CardEntity): List<UiTransaction> =
+        cachedTxnsByCard[card.cardId]
+            ?: enrichProtocols(canonicalByCard[card.cardId].orEmpty(), rawRecordsByCard[card.cardId].orEmpty())
+                .toUiTransactions(card.cardType)
+                .also { cachedTxnsByCard[card.cardId] = it }
+
     private fun emitStatsForSelected() {
+        if (statsOverviewMode) {
+            emitOverviewStats()
+            return
+        }
+        _cardSpending.value = emptyList()
         val index = _selectedIndex.value ?: return
-        val cardId = cardEntities.getOrNull(index)?.cardId ?: return
-        val cardType = cardEntities.getOrNull(index)?.cardType.orEmpty()
-        val txns = cachedTxnsByCard[cardId] ?: canonicalByCard[cardId]?.toUiTransactions(cardType) ?: return
+        val card = cardEntities.getOrNull(index) ?: return
+        val txns = uiTransactionsForCard(card)
         emitStats(txns)
     }
 
@@ -1921,7 +1997,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         else -> null
     }
 
-    /** 深浅色切换后（Activity 重建、ViewModel 保留）按新色板重算卡片强调色 */
+    /** 深浅色切换后（Activity 重建、ViewModel 保留）按新色板重算卡片强调色与总览图表色 */
     fun refreshThemeColors() {
         val card = _selectedCard.value
         _mainAccent.value = if (card != null) {
@@ -1929,28 +2005,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             Palette.ACCENT.toLong() and 0xFFFFFFFFL
         }
+        if (cardEntities.isNotEmpty()) {
+            _cardChartColors.value = cardChartColorsMap()
+            if (statsOverviewMode) emitOverviewStats()
+        }
     }
 
     private fun emitCardData(cardId: String) {
-        val card = cardEntities.firstOrNull { it.cardId == cardId }?.let(::uiCard) ?: return
-        // 优先用已构建的 UI 交易（启动缓存命中/读卡后已回写），避免切卡/筛选/统计时重跑 toUiTransaction
-        // 并触发 27k 行站名索引加载；缺失（语言切换、数据变化的失效点）时从 canonical 重派生并回写内存
-        val cardType = cardEntities.firstOrNull { it.cardId == cardId }?.cardType.orEmpty()
-        val txns = cachedTxnsByCard[cardId]
-            ?: enrichProtocols(canonicalByCard[cardId].orEmpty(), rawRecordsByCard[cardId].orEmpty())
-                .toUiTransactions(cardType)
-                .also { cachedTxnsByCard[cardId] = it }
+        val entity = cardEntities.firstOrNull { it.cardId == cardId } ?: return
+        val card = uiCard(entity)
+        val cardType = entity.cardType
+        val txns = uiTransactionsForCard(entity)
         _selectedCard.value = card
-        _selectedCardMetadata.value = buildCardMetadata(cardId, cardEntities.firstOrNull { it.cardId == cardId }?.cardType.orEmpty(), card)
+        _selectedCardMetadata.value = buildCardMetadata(cardId, cardType, card)
         _selectedRawRecords.value = rawRecordsByCard[cardId].orEmpty()
         _selectedCardApps.value = cardAppsByCard[cardId].orEmpty()
         _mainAccent.value = Palette.accentFor(card.gradientStartColor).toLong() and 0xFFFFFFFFL
+        _cardChartColors.value = cardChartColorsMap()
         _allTransactions.value = txns
         _selectedCityDiscounts.value = buildCityDiscountUis(cardId, txns)
         _filteredTransactions.value = filterTransactions(txns, _currentFilter.value ?: emptySet(), _searchQuery.value ?: "")
         _nfcLog.value = currentSessionNfcLog
-        resolveStatsCurrency(cardId, cardType, txns)
-        emitStats(txns)
+        if (statsOverviewMode) {
+            emitOverviewStats()
+        } else {
+            resolveStatsCurrency(cardId, cardType, txns)
+            emitStats(txns)
+        }
         emitHomeWeekly(txns)
     }
 
@@ -2009,15 +2090,90 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             txns.filter { it.date in start..end }
         }
         val classification = classifyTransactionsForStats(txns)
+        _cardSpending.value = emptyList()
         _topStations.value = computeTopStations(periodTxns, classification)
         _topLines.value = computeTopLines(periodTxns, classification)
         // 金额类统计只统计所选币种；次数/排行不涉及金额，仍用全部交易
         val currency = _statsCurrency.value ?: "¥"
         val moneyTxns = periodTxns.filter { it.currency == currency }
+        val rawConfig = _customChartConfig.value ?: CustomChartConfig()
+        val config = if (rawConfig.dimension == StatsDimension.CARD) rawConfig.copy(dimension = StatsDimension.DATE) else rawConfig
         _dailySpending.value = computeDailySpending(moneyTxns, currentPeriod, start, end).map { it.copy(currency = currency) }
         _categorySpending.value = computeCategorySpending(moneyTxns).map { it.copy(currency = currency) }
         _citySpending.value = computeCitySpending(moneyTxns).map { it.copy(currency = currency) }
-        _customChart.value = computeCustomChart(periodTxns, _customChartConfig.value ?: CustomChartConfig(), currency, start, end, classification)
+        _customChart.value = computeCustomChart(periodTxns, config, currency, start, end, classification)
+        _statsSummary.value = computeStatsSummary(moneyTxns, periodTxns, start, end, classification).copy(currency = currency)
+    }
+
+    /** 多卡总览统计：逐卡独立分类后再合并，保留每笔交易所属卡用于多色占比条、堆叠柱、卡片环形图与 CARD 维度 */
+    private fun emitOverviewStats() {
+        val uiCards = cardEntities.map(::uiCard)
+        val colors = assignCardChartColors(uiCards, Palette.isDark)
+        _cardChartColors.value = colors
+
+        val allIds = uiCards.map { it.id }.toSet()
+        val activeIds = overviewCardSelection?.intersect(allIds) ?: allIds
+        _overviewSelectedCardIds.value = activeIds
+
+        val included = cardEntities.zip(uiCards)
+            .filter { (entity, _) -> entity.cardId in activeIds }
+            .map { (entity, card) ->
+                CardTransactions(
+                    card = card,
+                    txns = uiTransactionsForCard(entity),
+                    chartColor = colors[card.id] ?: Palette.ACCENT
+                )
+            }
+
+        val combinedTxns = included.flatMap { it.txns }
+        val classification = classifyMultiCardTransactionsForStats(included.map { it.txns })
+
+        val totals = combinedTxns.spendingByCurrency()
+        val currencies = (listOf("¥").filter { it in totals } + totals.keys).distinct()
+        _statsCurrencies.value = currencies
+        val currency = overviewStatsCurrency?.takeIf { it in currencies }
+            ?: "¥".takeIf { it in totals || totals.isEmpty() }
+            ?: totals.maxByOrNull { it.value }!!.key
+        _statsCurrency.value = currency
+
+        val (start, end) = periodWindow(currentPeriod, currentOffset)
+        val periodFilter: (UiTransaction) -> Boolean = when {
+            currentPeriod == StatsPeriods.ALL || start.isEmpty() -> { _ -> true }
+            else -> { t -> t.date in start..end }
+        }
+        val periodCardTxns = included.map { ct -> ct.copy(txns = ct.txns.filter(periodFilter)) }
+        val periodTxns = periodCardTxns.flatMap { it.txns }
+        val cardMetaByTxn = buildCardMetaMap(periodCardTxns)
+
+        _periodRange.value = when {
+            currentPeriod == StatsPeriods.ALL -> {
+                val (spanStart, spanEnd) = allTimeSpan(combinedTxns)
+                if (spanStart.isEmpty()) L10n.str(R.string.stats_all_time)
+                else formatPeriodRange(spanStart, spanEnd)
+            }
+            start.isEmpty() -> ""
+            else -> formatPeriodRange(start, end)
+        }
+
+        val moneyTxns = periodTxns.filter { it.currency == currency }
+        val cardOrder = included.map { it.card.id }
+        _cardSpending.value = computeCardSpending(periodCardTxns, currency)
+        _topStations.value = computeTopStations(periodTxns, classification, cardMetaByTxn, cardOrder)
+        _topLines.value = computeTopLines(periodTxns, classification, cardMetaByTxn, cardOrder)
+        _dailySpending.value = computeDailySpending(
+            moneyTxns, currentPeriod, start, end, cardMetaByTxn, cardOrder
+        ).map { it.copy(currency = currency) }
+        _categorySpending.value = computeCategorySpending(moneyTxns, cardMetaByTxn).map { it.copy(currency = currency) }
+        _citySpending.value = computeCitySpending(moneyTxns, cardMetaByTxn).map { it.copy(currency = currency) }
+        _customChart.value = computeCustomChart(
+            periodTxns,
+            _customChartConfig.value ?: CustomChartConfig(),
+            currency,
+            start,
+            end,
+            classification,
+            cardMetaByTxn
+        )
         _statsSummary.value = computeStatsSummary(moneyTxns, periodTxns, start, end, classification).copy(currency = currency)
     }
 
@@ -2176,13 +2332,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun computeTopStations(
         uiTxns: List<UiTransaction>,
-        classification: StatsClassification
-    ): List<StationStat> = computeTopStationsForStats(uiTxns, classification)
+        classification: StatsClassification,
+        cardMetaByTxn: Map<UiTransaction, CardChartMeta> = emptyMap(),
+        cardOrder: List<String> = emptyList()
+    ): List<StationStat> = computeTopStationsForStats(uiTxns, classification, cardMetaByTxn, cardOrder)
 
     private fun computeTopLines(
         uiTxns: List<UiTransaction>,
-        classification: StatsClassification
-    ): List<LineStat> = computeTopLinesForStats(uiTxns, classification)
+        classification: StatsClassification,
+        cardMetaByTxn: Map<UiTransaction, CardChartMeta> = emptyMap(),
+        cardOrder: List<String> = emptyList()
+    ): List<LineStat> = computeTopLinesForStats(uiTxns, classification, cardMetaByTxn, cardOrder)
 
     /**
      * 日均消费分母：窗口内从起点到今天（含今天）的天数，把没有消费（金额 0）的日期也算上；
@@ -2200,43 +2360,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** 分类开销：按交通类型聚合有金额的支出（排除充值 +¥ 与 0 金额旅程事件），按金额降序 */
-    private fun computeCategorySpending(uiTxns: List<UiTransaction>): List<CategorySpending> {
-        val byType = mutableMapOf<String, Double>()
-        for (t in uiTxns) {
-            if (t.amountText.startsWith("+") || t.amountYuan <= 0) continue
-            byType[t.transitType] = (byType[t.transitType] ?: 0.0) + t.amountYuan
-        }
-        val total = byType.values.sum()
-        if (total <= 0) return emptyList()
-        return byType.entries.sortedByDescending { it.value }
-            .map { (name, amt) -> CategorySpending(name, amt, (amt / total).toFloat(), categoryColor(name)) }
-    }
-
-    private fun categoryColor(type: String): Int = transitTypeColor(type)
+    private fun computeCategorySpending(
+        uiTxns: List<UiTransaction>,
+        cardMetaByTxn: Map<UiTransaction, CardChartMeta> = emptyMap()
+    ): List<CategorySpending> = computeCategorySpendingForStats(uiTxns, cardMetaByTxn)
 
     /** 城市开销：按城市聚合有金额的支出（排除充值 +¥ 与 0 金额旅程事件），按金额降序 */
-    private fun computeCitySpending(uiTxns: List<UiTransaction>): List<CategorySpending> {
-        val byCity = mutableMapOf<String, Double>()
-        for (t in uiTxns) {
-            if (t.amountText.startsWith("+") || t.amountYuan <= 0) continue
-            val city = t.cityName?.takeIf { it.isNotBlank() } ?: L10n.str(R.string.unknown)
-            byCity[city] = (byCity[city] ?: 0.0) + t.amountYuan
-        }
-        val total = byCity.values.sum()
-        if (total <= 0) return emptyList()
-        return byCity.entries.sortedByDescending { it.value }
-            .mapIndexed { i, (name, amt) ->
-                CategorySpending(name, amt, (amt / total).toFloat(), cityPalette[i % cityPalette.size])
-            }
-    }
-
-    private val cityPalette = CHART_PALETTE
+    private fun computeCitySpending(
+        uiTxns: List<UiTransaction>,
+        cardMetaByTxn: Map<UiTransaction, CardChartMeta> = emptyMap()
+    ): List<CategorySpending> = computeCitySpendingForStats(uiTxns, L10n.str(R.string.unknown), cardMetaByTxn)
 
     private fun computeDailySpending(
         uiTxns: List<UiTransaction>,
         period: String,
         winStart: String,
-        winEnd: String
+        winEnd: String,
+        cardMetaByTxn: Map<UiTransaction, CardChartMeta> = emptyMap(),
+        cardOrder: List<String> = emptyList()
     ): List<DailySpending> = computeDailySpendingForPeriod(
         uiTxns = uiTxns,
         period = period,
@@ -2246,7 +2387,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         weekdayLabel = ::weekdayLabel,
         dayOfMonthLabel = { d -> L10n.str(R.string.stats_day_of_month, d) },
         shortMonthLabel = ::shortMonthLabel,
-        yearMonthPopupLabel = ::yearMonthPopupLabel
+        yearMonthPopupLabel = ::yearMonthPopupLabel,
+        cardMetaByTxn = cardMetaByTxn,
+        cardOrder = cardOrder
     )
 
     /** 根据日期（"yyyy-MM-dd"）返回星期几标签（中文 "周一"，英文 "Mon"） */
@@ -2282,10 +2425,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
 internal fun computeTopStationsForStats(
     uiTxns: List<UiTransaction>,
-    classification: StatsClassification = classifyTransactionsForStats(uiTxns)
+    classification: StatsClassification = classifyTransactionsForStats(uiTxns),
+    cardMetaByTxn: Map<UiTransaction, CardChartMeta> = emptyMap(),
+    cardOrder: List<String> = emptyList()
 ): List<StationStat> {
     // 0 元进/出站及 0 元公交乘车均代表一次车站访问，纳入最常去车站统计；排除充值、票务处理及零售消费。
     val counts = mutableMapOf<Pair<String, String>, Int>()
+    val trackCards = cardMetaByTxn.isNotEmpty()
+    val perKeyCard = if (trackCards) mutableMapOf<Pair<String, String>, MutableMap<String, Int>>() else null
+    val metaById = if (trackCards) mutableMapOf<String, CardChartMeta>() else null
+    val cardRank = if (trackCards) cardOrder.withIndex().associate { it.value to it.index } else emptyMap()
+
     for (t in uiTxns) {
         if (!classification.countsAsStationVisit(t)) continue
         val name = t.stationName
@@ -2293,21 +2443,47 @@ internal fun computeTopStationsForStats(
             !name.startsWith("轨道交通") && !name.startsWith("公共交通") && !name.startsWith("广州公交")) {
             val key = t.cityName to name
             counts[key] = (counts[key] ?: 0) + 1
+            if (trackCards) {
+                val meta = cardMetaByTxn[t]
+                if (meta != null) {
+                    metaById!![meta.cardId] = meta
+                    val bucket = perKeyCard!!.getOrPut(key) { mutableMapOf() }
+                    bucket[meta.cardId] = (bucket[meta.cardId] ?: 0) + 1
+                }
+            }
         }
     }
     val max = counts.values.maxOrNull() ?: 1
     return counts.entries.sortedByDescending { it.value }
         .take(5)
-        .map { StationStat(it.key.second, it.value, it.value.toFloat() / max, it.key.first) }
+        .map { (key, count) ->
+            val breakdown = if (!trackCards) emptyList() else {
+                perKeyCard!![key].orEmpty().entries
+                    .filter { it.value > 0 }
+                    .sortedBy { cardRank[it.key] ?: Int.MAX_VALUE }
+                    .mapNotNull { (cardId, c) ->
+                        val meta = metaById!![cardId] ?: return@mapNotNull null
+                        CardCountSegment(cardId, meta.label, c, meta.color)
+                    }
+            }
+            StationStat(key.second, count, count.toFloat() / max, key.first, breakdown)
+        }
 }
 
 internal fun computeTopLinesForStats(
     uiTxns: List<UiTransaction>,
-    classification: StatsClassification = classifyTransactionsForStats(uiTxns)
+    classification: StatsClassification = classifyTransactionsForStats(uiTxns),
+    cardMetaByTxn: Map<UiTransaction, CardChartMeta> = emptyMap(),
+    cardOrder: List<String> = emptyList()
 ): List<LineStat> {
     // 以 (城市, 线路) 为 key：不同城市的同名线路（如多地都有"1号线"）分开统计
     val counts = mutableMapOf<Pair<String, String>, Int>()
     val colors = mutableMapOf<Pair<String, String>, String?>()
+    val trackCards = cardMetaByTxn.isNotEmpty()
+    val perKeyCard = if (trackCards) mutableMapOf<Pair<String, String>, MutableMap<String, Int>>() else null
+    val metaById = if (trackCards) mutableMapOf<String, CardChartMeta>() else null
+    val cardRank = if (trackCards) cardOrder.withIndex().associate { it.value to it.index } else emptyMap()
+
     for (t in uiTxns) {
         if (!classification.countsAsRide(t)) continue
         val lineName = t.lineName
@@ -2316,12 +2492,31 @@ internal fun computeTopLinesForStats(
             counts[key] = (counts[key] ?: 0) + 1
             // 记录该线路颜色（首个非空值，供药丸着色）
             if (colors[key] == null && !t.lineColor.isNullOrBlank()) colors[key] = t.lineColor
+            if (trackCards) {
+                val meta = cardMetaByTxn[t]
+                if (meta != null) {
+                    metaById!![meta.cardId] = meta
+                    val bucket = perKeyCard!!.getOrPut(key) { mutableMapOf() }
+                    bucket[meta.cardId] = (bucket[meta.cardId] ?: 0) + 1
+                }
+            }
         }
     }
     val max = counts.values.maxOrNull() ?: 1
     return counts.entries.sortedByDescending { it.value }
         .take(5)
-        .map { LineStat(it.key.second, it.value, it.value.toFloat() / max, it.key.first, colors[it.key]) }
+        .map { (key, count) ->
+            val breakdown = if (!trackCards) emptyList() else {
+                perKeyCard!![key].orEmpty().entries
+                    .filter { it.value > 0 }
+                    .sortedBy { cardRank[it.key] ?: Int.MAX_VALUE }
+                    .mapNotNull { (cardId, c) ->
+                        val meta = metaById!![cardId] ?: return@mapNotNull null
+                        CardCountSegment(cardId, meta.label, c, meta.color)
+                    }
+            }
+            LineStat(key.second, count, count.toFloat() / max, key.first, colors[key], breakdown)
+        }
 }
 
 internal fun computeStatsSummaryForStats(

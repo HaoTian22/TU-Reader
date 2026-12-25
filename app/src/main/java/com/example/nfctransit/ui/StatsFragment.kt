@@ -1,23 +1,36 @@
 package com.example.nfctransit.ui
 
+import android.content.res.ColorStateList
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.SpannableString
+import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.AbsoluteSizeSpan
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import android.view.Gravity
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ListPopupWindow
+import android.widget.PopupWindow
+import android.widget.ScrollView
 import android.widget.TextView
-import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.view.MotionEvent
+import com.google.android.material.checkbox.MaterialCheckBox
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
 import androidx.fragment.app.Fragment
@@ -25,6 +38,7 @@ import androidx.fragment.app.viewModels
 import com.example.nfctransit.MainActivity
 import com.example.nfctransit.R
 import com.example.nfctransit.databinding.FragmentStatsBinding
+import com.example.nfctransit.model.CardCountSegment
 import com.example.nfctransit.model.CategorySpending
 import com.example.nfctransit.model.CustomChartConfig
 import com.example.nfctransit.model.CustomChartData
@@ -47,12 +61,17 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
     private val binding get() = _binding!!
     private val viewModel: MainViewModel by viewModels({ requireActivity() })
 
-    /** 当前卡片主题色（跟随卡片渐变起点），默认蓝 */
+    /** 是否为首页进入的多卡总览统计模式 */
+    private val isOverview: Boolean
+        get() = arguments?.getBoolean("overview", false) == true
+
+    /** 当前主题色（总览模式固定 Palette.ACCENT；单卡模式跟随卡片渐变起点） */
     private var accentColor = Palette.ACCENT
     // 每日消费柱状图选中态（-1 未选中）；trendBars 为各柱视图及其原色，用于淡化未选中柱
     private var trendSelected = -1
     private var trendBars: List<Pair<View, Int>> = emptyList()
     private var trendData: List<DailySpending> = emptyList()
+    private var cardFilterPopup: PopupWindow? = null
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -68,6 +87,13 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
 
         binding.btnBack.setOnClickListener { (activity as? MainActivity)?.animatePredictiveBack() }
 
+        viewModel.ensureStatsMode(isOverview)
+        binding.tvStatsTitle.setText(if (isOverview) R.string.stats_overview_title else R.string.stats_title)
+        binding.cardBadge.visibility = if (isOverview) View.GONE else View.VISIBLE
+        binding.cardFilterDropdown.visibility = if (isOverview) View.VISIBLE else View.GONE
+        binding.sectionByCardTitle.visibility = if (isOverview) View.VISIBLE else View.GONE
+        binding.cardCards.root.visibility = if (isOverview) View.VISIBLE else View.GONE
+
         // 回到当前周期按钮的 ↻ 图标与前后周期箭头、自定义日期胶囊图标用 FontAwesome 渲染
         val fa = Typeface.createFromAsset(requireContext().assets, "fonts/fa-solid-900.otf")
         binding.btnBackCurrent.setIconLabel(fa, "\uF2EA", getString(R.string.stats_now)) // fa-rotate-left
@@ -75,7 +101,15 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
         binding.btnNextPeriod.typeface = fa
         binding.iconCustomCalendar.typeface = fa
         binding.iconCustomEdit.typeface = fa
+        binding.iconCardFilterChevron.typeface = fa
         setupCustomChart(fa)
+
+        if (isOverview) {
+            binding.cardFilterDropdown.setOnClickListener { showCardFilterDropdown() }
+            viewModel.cards.observe(viewLifecycleOwner) { renderCardFilterSummary() }
+            viewModel.overviewSelectedCardIds.observe(viewLifecycleOwner) { renderCardFilterSummary() }
+            viewModel.cardChartColors.observe(viewLifecycleOwner) { renderCardFilterSummary() }
+        }
 
         // 点击页面任意非柱体区域（图表空白、汇总卡、排行卡等）时取消柱状图选中。
         // 监听挂在 ScrollView 的内容容器 contentContainer（普通 LinearLayout，走 View 默认
@@ -94,20 +128,27 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
             binding.tvCustomRange.text =
                 formatPeriodRange(start, end).ifEmpty { getString(R.string.date_range_pick) }
         }
-        viewModel.statsPeriod.observe(viewLifecycleOwner) { updateSegmentSelection() }
+        viewModel.statsPeriod.observe(viewLifecycleOwner) { period ->
+            val animate = lastObservedPeriod != null && lastObservedPeriod != period
+            lastObservedPeriod = period
+            updateSegmentSelection(animate = animate)
+        }
 
-        // 主题色跟随卡片：◀/▶/返回按钮、badge、柱状图、排行条、选中 chip 一起变
+        // 主题色：总览模式固定 Palette.ACCENT；单卡模式跟随卡片
         viewModel.mainAccent.observe(viewLifecycleOwner) { accent ->
-            accentColor = accent.toInt()
+            accentColor = if (isOverview) Palette.ACCENT else accent.toInt()
             binding.btnBack.setTextColor(accentColor)
             binding.btnPrevPeriod.setTextColor(accentColor)
             binding.btnNextPeriod.setTextColor(accentColor)
             binding.btnBackCurrent.setTextColor(accentColor)
             binding.iconCustomCalendar.setTextColor(accentColor)
             binding.tvCardBadge.setTextColor(accentColor)
+            binding.headerCurrencyBar.setAccentColor(accentColor)
+            binding.rowCurrencyBar.setAccentColor(accentColor)
+            binding.cardCustom.chartTypeGroup.setAccentColor(accentColor)
             updateCardBadgeBg()
-            updateSegmentSelection()
-            viewModel.customChartConfig.value?.let { bindCustomOptions(it) }
+            updateSegmentSelection(animate = false)
+            viewModel.customChartConfig.value?.let { bindCustomOptions(it, animate = false) }
             viewModel.customChart.value?.let { bindCustomChart(it) }
         }
 
@@ -159,12 +200,54 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
         viewModel.statsCurrencies.observe(viewLifecycleOwner) { bindCurrencyChips() }
         viewModel.statsCurrency.observe(viewLifecycleOwner) { bindCurrencyChips() }
 
+        viewModel.cardSpending.observe(viewLifecycleOwner) { items ->
+            bindCardProportionSummary(items)
+            if (isOverview) {
+                val total = items.sumOf { it.amountYuan }
+                val currency = items.firstOrNull()?.currency ?: viewModel.statsCurrency.value ?: "¥"
+                binding.cardCards.donutChart.setSegments(
+                    items,
+                    "$currency${String.format("%.2f", total)}",
+                    details = items.map {
+                        it.name to "$currency${String.format("%.2f", it.amountYuan)} ${String.format("%.1f%%", it.percent * 100)}"
+                    }
+                )
+                bindSpendingLegend(binding.cardCards.cardLegend, items, label = { it })
+            }
+        }
+
         viewModel.categorySpending.observe(viewLifecycleOwner) { items ->
-            bindDonutChart(binding.cardCategories.donutChart, binding.cardCategories.categoryLegend, items, TransitLabels::type)
+            val card = binding.cardCategories
+            bindInteractiveDonutCard(
+                donut = card.donutChart,
+                legend = card.categoryLegend,
+                breakdownHint = card.breakdownHint,
+                breakdownSection = card.breakdownSection,
+                breakdownDot = card.breakdownDot,
+                breakdownTitle = card.breakdownTitle,
+                breakdownTotal = card.breakdownTotal,
+                breakdownBar = card.breakdownBar,
+                breakdownLegend = card.breakdownLegend,
+                items = items,
+                label = TransitLabels::type
+            )
         }
 
         viewModel.citySpending.observe(viewLifecycleOwner) { items ->
-            bindDonutChart(binding.cardCities.donutChart, binding.cardCities.cityLegend, items, TransitLabels::city)
+            val card = binding.cardCities
+            bindInteractiveDonutCard(
+                donut = card.donutChart,
+                legend = card.cityLegend,
+                breakdownHint = card.breakdownHint,
+                breakdownSection = card.breakdownSection,
+                breakdownDot = card.breakdownDot,
+                breakdownTitle = card.breakdownTitle,
+                breakdownTotal = card.breakdownTotal,
+                breakdownBar = card.breakdownBar,
+                breakdownLegend = card.breakdownLegend,
+                items = items,
+                label = TransitLabels::city
+            )
         }
 
         viewModel.customChartConfig.observe(viewLifecycleOwner) { bindCustomOptions(it) }
@@ -174,6 +257,7 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
     // ── 自定义图表（Google Analytics 探索报告风格） ──
 
     private val dimensionOptions = listOf(
+        StatsDimension.CARD to R.string.stats_dim_card,
         StatsDimension.DATE to R.string.stats_dim_date,
         StatsDimension.WEEKDAY to R.string.stats_dim_weekday,
         StatsDimension.HOUR to R.string.stats_dim_hour,
@@ -183,6 +267,9 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
         StatsDimension.LINE to R.string.stats_dim_line,
         StatsDimension.STATION to R.string.stats_dim_station
     )
+
+    private fun availableDimensionOptions(): List<Pair<StatsDimension, Int>> =
+        if (isOverview) dimensionOptions else dimensionOptions.filter { it.first != StatsDimension.CARD }
     private val metricOptions = listOf(
         StatsMetric.SPENDING to R.string.stats_metric_spending,
         StatsMetric.RIDES to R.string.stats_metric_rides,
@@ -210,7 +297,9 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
         card.chevMetric.typeface = fa
         card.pickDimension.setOnClickListener { anchor ->
             val config = viewModel.customChartConfig.value ?: return@setOnClickListener
-            showPicker(anchor, dimensionOptions, config.dimension) {
+            val options = availableDimensionOptions()
+            val selected = if (!isOverview && config.dimension == StatsDimension.CARD) StatsDimension.DATE else config.dimension
+            showPicker(anchor, options, selected) {
                 tableExpanded = false
                 viewModel.setCustomChartConfig(config.copy(dimension = it))
             }
@@ -218,6 +307,36 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
         card.pickMetric.setOnClickListener { anchor ->
             val config = viewModel.customChartConfig.value ?: return@setOnClickListener
             showPicker(anchor, metricOptions, config.metric) { viewModel.setCustomChartConfig(config.copy(metric = it)) }
+        }
+        val initialConfig = viewModel.customChartConfig.value ?: CustomChartConfig()
+        val effectiveInitial = if (!isOverview && initialConfig.dimension == StatsDimension.CARD) {
+            initialConfig.copy(dimension = StatsDimension.DATE)
+        } else initialConfig
+        card.chartTypeGroup.setAccentColor(accentColor)
+        card.chartTypeGroup.setTabs(
+            items = chartTypeOptions.map { (type, icon, res) ->
+                SlidingTabBar.TabItem(
+                    label = icon,
+                    enabled = effectiveInitial.isChartTypeAvailable(type),
+                    contentDescription = getString(res)
+                )
+            },
+            selectedIndex = chartTypeOptions.indexOfFirst { it.first == effectiveInitial.effectiveChartType }.coerceAtLeast(0),
+            typeface = fa,
+            textSizeSp = 14f,
+            tabHeightDp = 30,
+            fillWidth = false,
+            tabWidthDp = 40,
+            boldSelected = false
+        ) { idx ->
+            val current = viewModel.customChartConfig.value ?: return@setTabs
+            val effective = if (!isOverview && current.dimension == StatsDimension.CARD) {
+                current.copy(dimension = StatsDimension.DATE)
+            } else current
+            val picked = chartTypeOptions.getOrNull(idx)?.first ?: return@setTabs
+            if (effective.isChartTypeAvailable(picked)) {
+                viewModel.setCustomChartConfig(effective.copy(chartType = picked))
+            }
         }
     }
 
@@ -237,37 +356,19 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
         popup.show()
     }
 
-    private fun bindCustomOptions(config: CustomChartConfig) {
+    private fun bindCustomOptions(config: CustomChartConfig, animate: Boolean = true) {
+        val effectiveConfig = if (!isOverview && config.dimension == StatsDimension.CARD) {
+            config.copy(dimension = StatsDimension.DATE)
+        } else config
         val card = binding.cardCustom
-        card.tvDimension.text = dimensionLabel(config.dimension)
-        card.tvMetric.text = metricLabel(config.metric)
-        card.chartTypeGroup.removeAllViews()
-        chartTypeOptions.forEach { (type, icon, res) ->
-            // 折线只适用于时间类维度，环形图不适用于平均票价：不可用时置灰
-            val available = config.isChartTypeAvailable(type)
-            val selected = type == config.effectiveChartType
-            card.chartTypeGroup.addView(TextView(requireContext()).apply {
-                typeface = faTypeface
-                text = icon
-                textSize = 14f
-                gravity = Gravity.CENTER
-                contentDescription = getString(res)
-                setTextColor(
-                    when {
-                        selected -> Palette.ON_ACCENT
-                        available -> Palette.INK_2
-                        else -> Palette.INK_DISABLED
-                    }
-                )
-                // 未选中也给透明胶囊背景：全局水波纹按背景形状取蒙版
-                background = GradientDrawable().apply {
-                    cornerRadius = dpToPx(999).toFloat()
-                    setColor(if (selected) accentColor else Color.TRANSPARENT)
-                }
-                isEnabled = available
-                if (available) setOnClickListener { viewModel.setCustomChartConfig(config.copy(chartType = type)) }
-            }, LinearLayout.LayoutParams(dpToPx(40), dpToPx(30)))
-        }
+        card.tvDimension.text = dimensionLabel(effectiveConfig.dimension)
+        card.tvMetric.text = metricLabel(effectiveConfig.metric)
+        card.chartTypeGroup.setAccentColor(accentColor)
+        card.chartTypeGroup.updateEnabled(
+            chartTypeOptions.map { (type, _, _) -> effectiveConfig.isChartTypeAvailable(type) }
+        )
+        val idx = chartTypeOptions.indexOfFirst { it.first == effectiveConfig.effectiveChartType }.coerceAtLeast(0)
+        card.chartTypeGroup.selectIndex(idx, animate = animate)
     }
 
     private fun bindCustomChart(data: CustomChartData) {
@@ -491,6 +592,7 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
         /** 表格/气泡/条形图用的完整名 */
         fun full(item: CustomChartItem): String = when {
             item.key == CustomChartItem.OTHER_KEY -> getString(R.string.stats_custom_other)
+            dimension == StatsDimension.CARD -> item.displayName.ifEmpty { item.key }
             dimension == StatsDimension.HOUR -> "${item.key.padStart(2, '0')}:00"
             dimension == StatsDimension.DATE || dimension == StatsDimension.MONTH -> item.key
             dimension == StatsDimension.LINE || dimension == StatsDimension.STATION -> {
@@ -504,6 +606,7 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
         fun short(item: CustomChartItem): String {
             if (item.key == CustomChartItem.OTHER_KEY) return getString(R.string.stats_custom_other)
             return when (dimension) {
+                StatsDimension.CARD -> item.displayName.ifEmpty { item.key }
                 StatsDimension.TYPE -> TransitLabels.type(item.key)
                 StatsDimension.CITY ->
                     if (item.key.isBlank()) getString(R.string.unknown) else TransitLabels.city(item.key)
@@ -529,58 +632,75 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
         }
     }
 
+    private var lastCurrencies: List<String> = emptyList()
+    private var lastCurrencyBarIsHeader: Boolean? = null
+    private var lastObservedPeriod: String? = null
+    private var lastDateBarIsCustom: Boolean? = null
+
     private fun bindCurrencyChips() {
-        val row = binding.currencyRow
         val currencies = viewModel.statsCurrencies.value.orEmpty()
-        row.removeAllViews()
-        row.visibility = if (currencies.size > 1) View.VISIBLE else View.GONE
-        if (currencies.size <= 1) return
-        val selected = viewModel.statsCurrency.value
-        currencies.forEachIndexed { i, currency ->
-            row.addView(TextView(requireContext(), null, 0, R.style.StatsPeriodChip).apply {
-                text = currency.trim()
-                if (currency == selected) {
-                    background = GradientDrawable().apply {
-                        cornerRadius = dpToPx(999).toFloat()
-                        setColor(accentColor)
-                    }
-                    setTextColor(Palette.ON_ACCENT)
-                    typeface = Typeface.DEFAULT_BOLD
-                } else {
-                    setBackgroundResource(R.drawable.bg_chip_default)
-                    setTextColor(Palette.INK_2)
-                }
-                setOnClickListener { viewModel.setStatsCurrency(currency) }
-            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                if (i > 0) marginStart = dpToPx(8)
-            })
+        val hasMulti = currencies.size > 1
+        binding.headerCurrencyBar.visibility = if (isOverview && hasMulti) View.VISIBLE else View.GONE
+        binding.currencyRow.visibility = if (!isOverview && hasMulti) View.VISIBLE else View.GONE
+        if (!hasMulti) {
+            lastCurrencies = emptyList()
+            lastCurrencyBarIsHeader = null
+            return
+        }
+        val activeBar = if (isOverview) binding.headerCurrencyBar else binding.rowCurrencyBar
+        val selectedIdx = currencies.indexOf(viewModel.statsCurrency.value).coerceAtLeast(0)
+        activeBar.setAccentColor(accentColor)
+        if (lastCurrencies == currencies && lastCurrencyBarIsHeader == isOverview) {
+            activeBar.selectIndex(selectedIdx, animate = true)
+            return
+        }
+        lastCurrencies = currencies
+        lastCurrencyBarIsHeader = isOverview
+        activeBar.setTabs(
+            items = currencies.map { SlidingTabBar.TabItem(label = it.trim()) },
+            selectedIndex = selectedIdx,
+            textSizeSp = 12f,
+            tabHeightDp = 30,
+            fillWidth = false,
+            horizontalPaddingDp = 12,
+            minTabWidthDp = 44
+        ) { idx ->
+            currencies.getOrNull(idx)?.let(viewModel::setStatsCurrency)
         }
     }
 
     private val currentPeriod: String
         get() = viewModel.statsPeriod.value ?: StatsPeriods.WEEK
 
-    private fun periodSegments(): Map<String, TextView> = mapOf(
-        StatsPeriods.WEEK to binding.segWeek,
-        StatsPeriods.MONTH to binding.segMonth,
-        StatsPeriods.YEAR to binding.segYear,
-        StatsPeriods.ALL to binding.segAll,
-        StatsPeriods.CUSTOM to binding.segCustom
+    private val periodOrder = listOf(
+        StatsPeriods.WEEK to R.string.period_week,
+        StatsPeriods.MONTH to R.string.period_month,
+        StatsPeriods.YEAR to R.string.period_year,
+        StatsPeriods.ALL to R.string.period_all,
+        StatsPeriods.CUSTOM to R.string.period_custom
     )
 
     private fun setupSegments() {
-        periodSegments().forEach { (period, view) ->
-            view.setOnClickListener {
-                if (period == StatsPeriods.CUSTOM) {
-                    val (start, end) = viewModel.customRange.value ?: ("" to "")
-                    if (currentPeriod == StatsPeriods.CUSTOM || start.isEmpty() || end.isEmpty()) {
-                        showCustomRangeDialog()
-                    } else {
-                        viewModel.setStatsPeriod(StatsPeriods.CUSTOM)
-                    }
+        val initialIdx = periodOrder.indexOfFirst { it.first == currentPeriod }.coerceAtLeast(0)
+        binding.periodTabBar.setAccentColor(accentColor)
+        binding.periodTabBar.setTabs(
+            items = periodOrder.map { (_, res) -> SlidingTabBar.TabItem(getString(res)) },
+            selectedIndex = initialIdx,
+            textSizeSp = 13f,
+            tabHeightDp = 34,
+            fillWidth = true,
+            horizontalPaddingDp = 4
+        ) { idx ->
+            val period = periodOrder.getOrNull(idx)?.first ?: return@setTabs
+            if (period == StatsPeriods.CUSTOM) {
+                val (start, end) = viewModel.customRange.value ?: ("" to "")
+                if (currentPeriod == StatsPeriods.CUSTOM || start.isEmpty() || end.isEmpty()) {
+                    showCustomRangeDialog()
                 } else {
-                    viewModel.setStatsPeriod(period)
+                    viewModel.setStatsPeriod(StatsPeriods.CUSTOM)
                 }
+            } else {
+                viewModel.setStatsPeriod(period)
             }
         }
     }
@@ -594,28 +714,41 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
         }
     }
 
-    private fun updateSegmentSelection() {
+    private fun updateSegmentSelection(animate: Boolean = true) {
         val period = currentPeriod
-        periodSegments().forEach { (n, v) ->
-            val selected = n == period
-            // 未选中也给透明胶囊背景：全局水波纹按背景形状取蒙版
-            v.background = GradientDrawable().apply {
-                cornerRadius = dpToPx(999).toFloat()
-                setColor(if (selected) accentColor else Color.TRANSPARENT)
-            }
-            v.setTextColor(if (selected) Palette.ON_ACCENT else Palette.INK_2)
-            v.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-        }
+        val idx = periodOrder.indexOfFirst { it.first == period }.coerceAtLeast(0)
+        binding.periodTabBar.setAccentColor(accentColor)
+        binding.periodTabBar.selectIndex(idx, animate = animate)
+
         val isNavigable = period == StatsPeriods.WEEK ||
             period == StatsPeriods.MONTH ||
             period == StatsPeriods.YEAR
         val isCustom = period == StatsPeriods.CUSTOM
         binding.btnPrevPeriod.visibility = if (isNavigable) View.VISIBLE else View.GONE
         binding.btnNextPeriod.visibility = if (isNavigable) View.VISIBLE else View.GONE
-        binding.periodCenterContainer.visibility = if (isCustom) View.GONE else View.VISIBLE
-        binding.customRangePill.visibility = if (isCustom) View.VISIBLE else View.GONE
         binding.btnBackCurrent.visibility =
             if (isNavigable && (viewModel.periodOffset.value ?: 0) != 0) View.VISIBLE else View.GONE
+
+        val barChanged = lastDateBarIsCustom != null && lastDateBarIsCustom != isCustom
+        lastDateBarIsCustom = isCustom
+        if (barChanged && animate) {
+            val showing = if (isCustom) binding.customRangePill else binding.periodCenterContainer
+            val hiding = if (isCustom) binding.periodCenterContainer else binding.customRangePill
+            hiding.animate().cancel()
+            hiding.visibility = View.GONE
+            hiding.alpha = 1f
+            showing.animate().cancel()
+            showing.alpha = 0f
+            showing.visibility = View.VISIBLE
+            showing.animate().alpha(1f).setDuration(140L).start()
+        } else {
+            binding.periodCenterContainer.animate().cancel()
+            binding.customRangePill.animate().cancel()
+            binding.periodCenterContainer.alpha = 1f
+            binding.customRangePill.alpha = 1f
+            binding.periodCenterContainer.visibility = if (isCustom) View.GONE else View.VISIBLE
+            binding.customRangePill.visibility = if (isCustom) View.VISIBLE else View.GONE
+        }
     }
 
     /** 弹出日期范围弹窗（主题色跟随卡片），确定后实时重算统计 */
@@ -687,6 +820,8 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
             val barColor = if (d.isToday) accentColor
                 else ColorUtils.blendARGB(lightAccent, accentColor, d.barHeightPercent.coerceIn(0f, 1f))
             val barMargin = dpToPx(if (data.size > 31) 1 else 2)
+            val topRadius = dpToPx(4).toFloat()
+            val hasStack = isOverview && d.cardBreakdown.isNotEmpty() && d.amountYuan > 0.0
             val bar = View(requireContext()).apply {
                 // 柱体左右留边距，柱子之间产生空隙（标签仍全宽均匀分布）
                 // maxHeight 是 dp 值，必须转成 px，否则高密度屏上柱子只有几成高
@@ -697,11 +832,17 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
                     marginStart = barMargin
                     marginEnd = barMargin
                 }
-                // 顶部圆角，底部直角，柱从底部向上生长
-                background = GradientDrawable().apply {
-                    val r = dpToPx(4).toFloat()
-                    cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
-                    setColor(barColor)
+                // 顶部圆角，底部直角；总览模式按卡片消费金额堆叠着色
+                background = if (hasStack) {
+                    StackedBarDrawable(
+                        segments = d.cardBreakdown.map { it.color to (it.amountYuan / d.amountYuan).toFloat() },
+                        topRadiusPx = topRadius
+                    )
+                } else {
+                    GradientDrawable().apply {
+                        cornerRadii = floatArrayOf(topRadius, topRadius, topRadius, topRadius, 0f, 0f, 0f, 0f)
+                        setColor(barColor)
+                    }
                 }
             }
 
@@ -784,9 +925,13 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
         if (next == trendSelected) return
         trendSelected = next
         trendBars.forEachIndexed { i, (bar, color) ->
-            (bar.background as? GradientDrawable)?.setColor(
-                if (next < 0 || i == next) color else ColorUtils.blendARGB(Palette.SURFACE, color, 0.35f)
-            )
+            val dim = next >= 0 && i != next
+            when (val bg = bar.background) {
+                is StackedBarDrawable -> bg.dimmed = dim
+                is GradientDrawable -> bg.setColor(
+                    if (!dim) color else ColorUtils.blendARGB(Palette.SURFACE, color, 0.35f)
+                )
+            }
         }
         val d = trendData.getOrNull(next)
         if (d == null) trendPopupHide() else showPopupFor(d, binding.cardTrend.chartContainer.getChildAt(next))
@@ -840,7 +985,7 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
         return -1
     }
 
-    /** 气泡文字：淡色小字标签（月份 / 日期）+ 粗体金额，与自定义图表气泡一致 */
+    /** 气泡文字：淡色小字标签（月份 / 日期）+ 粗体金额；总览模式附加按卡片分色的明细 */
     private fun buildPopupText(d: DailySpending): CharSequence {
         val amount = d.amountLabel()
         // 年视图/跨年自定义/全部时间优先使用 popupTitle，其余显示完整日期
@@ -850,7 +995,40 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
             d.date.isNotEmpty() -> d.date.split("-").let { "${it[0]}.${it[1].toInt()}.${it[2].toInt()}" }
             else -> ""
         }
-        return bubbleText(title, amount)
+        if (!isOverview || d.cardBreakdown.isEmpty()) return bubbleText(title, amount)
+
+        val sb = SpannableStringBuilder()
+        if (title.isNotEmpty()) {
+            sb.append(title)
+            sb.setSpan(ForegroundColorSpan(0xB3FFFFFF.toInt()), 0, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            sb.setSpan(AbsoluteSizeSpan(10, true), 0, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            sb.append("\n")
+        }
+        val amtStart = sb.length
+        sb.append(amount)
+        sb.setSpan(StyleSpan(Typeface.BOLD), amtStart, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+
+        val ranked = d.cardBreakdown.sortedByDescending { it.amountYuan }
+        val shown = ranked.take(4)
+        for (seg in shown) {
+            sb.append("\n")
+            val dotStart = sb.length
+            sb.append("●")
+            sb.setSpan(ForegroundColorSpan(seg.color), dotStart, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            val lineStart = sb.length
+            val segAmt = d.currency + String.format("%.2f", seg.amountYuan).trimEnd('0').trimEnd('.')
+            sb.append(" ${seg.label}  $segAmt")
+            sb.setSpan(AbsoluteSizeSpan(10, true), lineStart, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            sb.setSpan(ForegroundColorSpan(0xD9FFFFFF.toInt()), lineStart, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        if (ranked.size > shown.size) {
+            sb.append("\n")
+            val moreStart = sb.length
+            sb.append(getString(R.string.stats_popup_more_cards, ranked.size - shown.size))
+            sb.setSpan(AbsoluteSizeSpan(10, true), moreStart, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            sb.setSpan(ForegroundColorSpan(0x99FFFFFF.toInt()), moreStart, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        return sb
     }
 
     private fun bubbleText(title: String, value: String): CharSequence {
@@ -864,20 +1042,127 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
         }
     }
 
-    /** 环形图：中心总开销 + 右侧图例（分类/城市共用） */
-    private fun bindDonutChart(
+    /**
+     * 环形图卡片：总览模式支持点按扇区或图例行展开各卡片占比面板；
+     * 单卡模式支持点按扇区弹出名称/金额/占比气泡。
+     */
+    private fun bindInteractiveDonutCard(
         donut: DonutChartView,
         legend: LinearLayout,
+        breakdownHint: TextView,
+        breakdownSection: LinearLayout,
+        breakdownDot: View,
+        breakdownTitle: TextView,
+        breakdownTotal: TextView,
+        breakdownBar: ProportionBarView,
+        breakdownLegend: FlowLayout,
         items: List<CategorySpending>,
         label: (String) -> String
     ) {
         val total = items.sumOf { it.amountYuan }
-        donut.setSegments(items, "${items.firstOrNull()?.currency ?: viewModel.statsCurrency.value ?: "¥"}${String.format("%.2f", total)}")
-        bindSpendingLegend(legend, items, label)
+        val currency = items.firstOrNull()?.currency ?: viewModel.statsCurrency.value ?: "¥"
+        val hasBreakdown = isOverview && items.any { it.cardBreakdown.isNotEmpty() }
+        val rowViews = mutableListOf<LinearLayout>()
+        var selectedIdx = -1
+
+        fun renderBreakdownPanel() {
+            rowViews.forEachIndexed { i, row ->
+                row.background = GradientDrawable().apply {
+                    cornerRadius = dpToPx(8).toFloat()
+                    setColor(if (i == selectedIdx) Palette.FILL else Color.TRANSPARENT)
+                }
+            }
+            if (!hasBreakdown) {
+                breakdownHint.visibility = View.GONE
+                breakdownSection.visibility = View.GONE
+                return
+            }
+            val item = items.getOrNull(selectedIdx)
+            if (item == null || item.cardBreakdown.isEmpty()) {
+                breakdownHint.visibility = if (items.isNotEmpty()) View.VISIBLE else View.GONE
+                breakdownSection.visibility = View.GONE
+                return
+            }
+            breakdownHint.visibility = View.GONE
+            breakdownSection.visibility = View.VISIBLE
+            breakdownDot.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(item.color)
+            }
+            breakdownTitle.text = getString(R.string.stats_breakdown_by_card, label(item.name))
+            breakdownTotal.text = "${item.currency}${String.format("%.2f", item.amountYuan)}"
+            val itemTotal = item.amountYuan.coerceAtLeast(1e-6)
+            breakdownBar.setSegments(item.cardBreakdown.map { it.color to (it.amountYuan / itemTotal).toFloat() })
+            breakdownLegend.removeAllViews()
+            item.cardBreakdown.forEach { seg ->
+                val pct = ((seg.amountYuan / itemTotal) * 100.0).roundToInt()
+                val amountStr = "${item.currency}${String.format("%.2f", seg.amountYuan)}"
+                breakdownLegend.addView(breakdownChip(seg.color, "${seg.label}  $amountStr ($pct%)"))
+            }
+        }
+
+        val details = items.map { item ->
+            label(item.name) to "${item.currency}${String.format("%.2f", item.amountYuan)} ${String.format("%.1f%%", item.percent * 100)}"
+        }
+        donut.setSegments(
+            segments = items,
+            totalText = "$currency${String.format("%.2f", total)}",
+            details = if (hasBreakdown) null else details,
+            onSelect = { idx ->
+                selectedIdx = idx
+                renderBreakdownPanel()
+            }
+        )
+
+        bindSpendingLegend(
+            container = legend,
+            items = items,
+            label = label,
+            outRows = rowViews,
+            onRowClick = { idx ->
+                val next = if (selectedIdx == idx) -1 else idx
+                selectedIdx = next
+                donut.selectSegment(next)
+                renderBreakdownPanel()
+            }
+        )
+        renderBreakdownPanel()
     }
 
-    private fun bindSpendingLegend(container: LinearLayout, items: List<CategorySpending>, label: (String) -> String) {
+    private fun breakdownChip(color: Int, text: String): LinearLayout = LinearLayout(requireContext()).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        addView(View(requireContext()).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(color)
+            }
+        }, LinearLayout.LayoutParams(dpToPx(8), dpToPx(8)).apply {
+            marginEnd = dpToPx(5)
+        })
+        addView(TextView(requireContext()).apply {
+            this.text = text
+            textSize = 11f
+            setTextColor(Palette.INK_2)
+            maxLines = 1
+        })
+        layoutParams = ViewGroup.MarginLayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
+            marginEnd = dpToPx(12)
+            bottomMargin = dpToPx(4)
+        }
+    }
+
+    private fun bindSpendingLegend(
+        container: LinearLayout,
+        items: List<CategorySpending>,
+        label: (String) -> String,
+        outRows: MutableList<LinearLayout>? = null,
+        onRowClick: ((Int) -> Unit)? = null
+    ) {
         container.removeAllViews()
+        outRows?.clear()
         if (items.isEmpty()) {
             val emptyView = TextView(requireContext()).apply {
                 setText(R.string.stats_empty_spending)
@@ -889,14 +1174,24 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
             container.addView(emptyView)
             return
         }
-        for (item in items) {
+        items.forEachIndexed { index, item ->
             val row = LinearLayout(requireContext()).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                setPadding(dpToPx(6), dpToPx(4), dpToPx(6), dpToPx(4))
+                background = GradientDrawable().apply {
+                    cornerRadius = dpToPx(8).toFloat()
+                    setColor(Color.TRANSPARENT)
+                }
+                if (onRowClick != null) {
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener { onRowClick(index) }
+                }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dpToPx(10) }
+                ).apply { if (index > 0) topMargin = dpToPx(2) }
             }
 
             val dot = View(requireContext()).apply {
@@ -937,6 +1232,7 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
             row.addView(name)
             row.addView(amount)
             row.addView(percent)
+            outRows?.add(row)
             container.addView(row)
         }
     }
@@ -953,33 +1249,120 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
                 setText(R.string.stats_empty)
                 setTextColor(Palette.INK_3)
                 textSize = 13f
-                gravity = android.view.Gravity.CENTER
+                gravity = Gravity.CENTER
                 setPadding(0, dpToPx(16), 0, dpToPx(16))
             }
             container.addView(emptyView)
             return
         }
 
+        val hasCardBreakdown = isOverview && items.any {
+            when (it) {
+                is StationStat -> it.cardBreakdown.isNotEmpty()
+                is LineStat -> it.cardBreakdown.isNotEmpty()
+                else -> false
+            }
+        }
+        var expandedIdx = -1
+        val blocks = mutableListOf<LinearLayout>()
+        val panels = mutableListOf<FlowLayout>()
+        var hintView: TextView? = null
+
+        fun syncExpanded() {
+            blocks.forEachIndexed { i, block ->
+                val active = i == expandedIdx
+                block.background = GradientDrawable().apply {
+                    cornerRadius = dpToPx(8).toFloat()
+                    setColor(if (active) Palette.FILL else Color.TRANSPARENT)
+                }
+                panels[i].visibility = if (active) View.VISIBLE else View.GONE
+            }
+            hintView?.visibility = if (hasCardBreakdown && expandedIdx < 0) View.VISIBLE else View.GONE
+        }
+
         items.forEachIndexed { index, item ->
-            val (nameViews, count, barPercent) = when (item) {
-                is StationStat -> Triple(buildStationViews(item), item.count, item.barWidthPercent)
-                is LineStat -> Triple(buildLinePills(item), item.count, item.barWidthPercent)
+            val nameViews: List<View>
+            val count: Int
+            val barPercent: Float
+            val breakdown: List<CardCountSegment>
+            when (item) {
+                is StationStat -> {
+                    nameViews = buildStationViews(item)
+                    count = item.count
+                    barPercent = item.barWidthPercent
+                    breakdown = if (isOverview) item.cardBreakdown else emptyList()
+                }
+                is LineStat -> {
+                    nameViews = buildLinePills(item)
+                    count = item.count
+                    barPercent = item.barWidthPercent
+                    breakdown = if (isOverview) item.cardBreakdown else emptyList()
+                }
                 else -> return@forEachIndexed
             }
 
-            container.addView(rankBlock(
-                index, nameViews, resources.getQuantityString(R.plurals.rides_count, count, count), barPercent, barColor
-            ))
+            val block = rankBlock(
+                index = index,
+                nameViews = nameViews,
+                valueText = resources.getQuantityString(R.plurals.rides_count, count, count),
+                barPercent = barPercent,
+                barColor = barColor,
+                cardBreakdown = breakdown
+            )
+            if (hasCardBreakdown && breakdown.isNotEmpty()) {
+                val panel = FlowLayout(requireContext()).apply {
+                    visibility = View.GONE
+                    val total = breakdown.sumOf { it.count }.coerceAtLeast(1)
+                    breakdown.sortedByDescending { it.count }.forEach { seg ->
+                        val pct = ((seg.count.toDouble() / total) * 100.0).roundToInt()
+                        val ridesText = resources.getQuantityString(R.plurals.rides_count, seg.count, seg.count)
+                        addView(breakdownChip(seg.color, "${seg.label}  $ridesText ($pct%)"))
+                    }
+                }
+                block.addView(panel, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = dpToPx(8)
+                    marginStart = dpToPx(28)
+                })
+                block.setPadding(dpToPx(6), dpToPx(6), dpToPx(6), dpToPx(6))
+                block.background = GradientDrawable().apply {
+                    cornerRadius = dpToPx(8).toFloat()
+                    setColor(Color.TRANSPARENT)
+                }
+                block.isClickable = true
+                block.isFocusable = true
+                block.setOnClickListener {
+                    expandedIdx = if (expandedIdx == index) -1 else index
+                    syncExpanded()
+                }
+                blocks.add(block)
+                panels.add(panel)
+            }
+            container.addView(block)
+        }
+
+        if (hasCardBreakdown) {
+            hintView = TextView(requireContext()).apply {
+                setText(R.string.stats_tap_row_card_breakdown)
+                textSize = 11f
+                setTextColor(Palette.INK_3)
+                gravity = Gravity.CENTER
+                setPadding(0, dpToPx(10), 0, 0)
+            }
+            container.addView(hintView)
+            syncExpanded()
         }
     }
 
-    /** 排行行：上行 名次 + 名称（药丸）+ 数值；下行 按占比缩放的圆角条（最高项满宽） */
+    /** 排行行：上行 名次 + 名称（药丸）+ 数值；下行 按占比缩放的圆角条（总览模式支持多卡分色堆叠） */
     private fun rankBlock(
         index: Int,
         nameViews: List<View>,
         valueText: String,
         barPercent: Float,
-        barColor: Int
+        barColor: Int,
+        cardBreakdown: List<CardCountSegment> = emptyList()
     ): LinearLayout {
         val row = LinearLayout(requireContext()).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1017,20 +1400,26 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
             }
             weightSum = 1f
         }
-        track.addView(View(requireContext()).apply {
-            background = GradientDrawable().apply {
-                cornerRadius = dpToPx(999).toFloat()
-                setColor(barColor)
+        val fillView: View = if (cardBreakdown.isNotEmpty()) {
+            ProportionBarView(requireContext()).apply {
+                setSegments(cardBreakdown.map { it.color to it.count.toFloat() })
             }
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, barWeight)
-        })
+        } else {
+            View(requireContext()).apply {
+                background = GradientDrawable().apply {
+                    cornerRadius = dpToPx(999).toFloat()
+                    setColor(barColor)
+                }
+            }
+        }
+        track.addView(fillView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, barWeight))
 
         val block = LinearLayout(requireContext()).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { if (index > 0) topMargin = dpToPx(14) }
+            ).apply { if (index > 0) topMargin = dpToPx(10) }
         }
         block.addView(row)
         block.addView(track, LinearLayout.LayoutParams(
@@ -1072,9 +1461,294 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
         ).apply { marginEnd = dpToPx(6) }
     }
 
+    // ── 总览模式：卡片筛选下拉框与摘要占比条 ──
+
+    private fun renderCardFilterSummary() {
+        val b = _binding ?: return
+        if (!isOverview) return
+        val cards = viewModel.cards.value.orEmpty()
+        val selected = viewModel.overviewSelectedCardIds.value.orEmpty()
+        val colors = viewModel.cardChartColors.value.orEmpty()
+        val activeCards = cards.filter { it.id in selected }
+
+        b.tvCardFilterSummary.text = when {
+            selected.isEmpty() -> getString(R.string.stats_cards_none)
+            cards.isNotEmpty() && selected.size == cards.size -> getString(R.string.stats_cards_all, cards.size)
+            activeCards.size == 1 -> cardChartLabel(activeCards.single().name, activeCards.single().lastFour)
+            else -> getString(R.string.stats_cards_selected, selected.size, cards.size)
+        }
+
+        val dots = b.cardFilterDots
+        dots.removeAllViews()
+        val shown = activeCards.take(4)
+        dots.visibility = if (shown.isEmpty()) View.GONE else View.VISIBLE
+        shown.forEachIndexed { idx, card ->
+            dots.addView(View(requireContext()).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(colors[card.id] ?: Palette.ACCENT)
+                }
+            }, LinearLayout.LayoutParams(dpToPx(8), dpToPx(8)).apply {
+                if (idx > 0) marginStart = dpToPx(4)
+                if (idx == shown.lastIndex) marginEnd = dpToPx(8)
+            })
+        }
+    }
+
+    private fun showCardFilterDropdown() {
+        val anchor = _binding?.cardFilterDropdown ?: return
+        val ctx = requireContext()
+        val cards = viewModel.cards.value.orEmpty()
+        if (cards.isEmpty()) return
+        cardFilterPopup?.dismiss()
+
+        val colors = viewModel.cardChartColors.value.orEmpty()
+        val selected = viewModel.overviewSelectedCardIds.value.orEmpty().toMutableSet()
+
+        val container = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dpToPx(12), dpToPx(8), dpToPx(12), dpToPx(8))
+        }
+
+        // 顶部快捷操作栏：全选 / 反选 / 清空 + 右侧计数
+        val counterText = TextView(ctx).apply {
+            textSize = 12f
+            setTextColor(Palette.INK_3)
+        }
+        val actionBar = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dpToPx(4), dpToPx(2), dpToPx(4), dpToPx(8))
+        }
+        fun quickAction(labelRes: Int, onClick: () -> Unit): TextView = TextView(ctx).apply {
+            setText(labelRes)
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(Palette.ACCENT)
+            setPadding(dpToPx(8), dpToPx(5), dpToPx(8), dpToPx(5))
+            background = GradientDrawable().apply {
+                cornerRadius = dpToPx(999).toFloat()
+                setColor(Color.TRANSPARENT)
+            }
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+        }
+        val checkBoxes = mutableMapOf<String, MaterialCheckBox>()
+        fun syncSelection() {
+            counterText.text = "${selected.size}/${cards.size}"
+            cards.forEach { card -> checkBoxes[card.id]?.isChecked = card.id in selected }
+            viewModel.setOverviewSelectedCardIds(selected.toSet())
+        }
+        actionBar.addView(quickAction(R.string.stats_cards_select_all) {
+            selected.clear()
+            selected.addAll(cards.map { it.id })
+            syncSelection()
+        })
+        actionBar.addView(quickAction(R.string.stats_cards_invert) {
+            val next = cards.map { it.id }.filter { it !in selected }.toSet()
+            selected.clear()
+            selected.addAll(next)
+            syncSelection()
+        })
+        actionBar.addView(quickAction(R.string.stats_cards_clear) {
+            selected.clear()
+            syncSelection()
+        })
+        actionBar.addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
+        actionBar.addView(counterText)
+        container.addView(actionBar)
+
+        container.addView(View(ctx).apply {
+            setBackgroundColor(Palette.LINE)
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply {
+            bottomMargin = dpToPx(4)
+        })
+
+        val listLayout = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        val checkTint = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(Palette.ACCENT, Palette.INK_3)
+        )
+        cards.forEach { card ->
+            val cardColor = colors[card.id] ?: Palette.ACCENT
+            val cb = MaterialCheckBox(ctx).apply {
+                isChecked = card.id in selected
+                isClickable = false
+                isFocusable = false
+                buttonTintList = checkTint
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+            }
+            checkBoxes[card.id] = cb
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dpToPx(46)
+                setPadding(dpToPx(4), dpToPx(4), dpToPx(8), dpToPx(4))
+                background = GradientDrawable().apply {
+                    cornerRadius = dpToPx(10).toFloat()
+                    setColor(Color.TRANSPARENT)
+                }
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    if (!selected.remove(card.id)) selected.add(card.id)
+                    syncSelection()
+                }
+                addView(cb)
+                addView(View(ctx).apply {
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(cardColor)
+                    }
+                }, LinearLayout.LayoutParams(dpToPx(12), dpToPx(12)).apply {
+                    marginStart = dpToPx(4)
+                    marginEnd = dpToPx(10)
+                })
+                addView(TextView(ctx).apply {
+                    text = MetaText.cardBadge(card.name, card.lastFour)
+                    textSize = 14f
+                    setTextColor(Palette.INK)
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            }
+            listLayout.addView(row)
+        }
+        counterText.text = "${selected.size}/${cards.size}"
+
+        val maxListHeight = (resources.displayMetrics.heightPixels * 0.45f).toInt()
+        val scroll = ScrollView(ctx).apply {
+            isVerticalScrollBarEnabled = true
+            addView(listLayout)
+        }
+        listLayout.measure(
+            View.MeasureSpec.makeMeasureSpec(anchor.width - dpToPx(24), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        val scrollHeight = minOf(listLayout.measuredHeight, maxListHeight)
+        container.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, scrollHeight))
+
+        val popup = PopupWindow(
+            container,
+            anchor.width,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            true
+        ).apply {
+            setBackgroundDrawable(ContextCompat.getDrawable(ctx, R.drawable.bg_dropdown_popup))
+            elevation = dpToPx(8).toFloat()
+            isOutsideTouchable = true
+            setOnDismissListener {
+                _binding?.iconCardFilterChevron?.text = "\uF078"
+                if (cardFilterPopup === this) cardFilterPopup = null
+            }
+        }
+        cardFilterPopup = popup
+        binding.iconCardFilterChevron.text = "\uF077"
+        container.keepTouchFeedback()
+        popup.showAsDropDown(anchor, 0, dpToPx(6))
+    }
+
+    private fun bindCardProportionSummary(items: List<CategorySpending>) {
+        val summary = binding.cardSummary
+        val show = isOverview && items.isNotEmpty()
+        summary.cardProportionSection.visibility = if (show) View.VISIBLE else View.GONE
+        if (!show) return
+
+        summary.cardProportionBar.setSegments(items.map { it.color to it.percent })
+        val legend = summary.cardProportionLegend
+        legend.removeAllViews()
+        items.forEach { item ->
+            val chip = LinearLayout(requireContext()).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(View(requireContext()).apply {
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(item.color)
+                    }
+                }, LinearLayout.LayoutParams(dpToPx(8), dpToPx(8)).apply {
+                    marginEnd = dpToPx(5)
+                })
+                addView(TextView(requireContext()).apply {
+                    text = "${item.name}  ${(item.percent * 100).roundToInt()}%"
+                    textSize = 11f
+                    setTextColor(Palette.INK_2)
+                    maxLines = 1
+                })
+            }
+            legend.addView(chip, ViewGroup.MarginLayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = dpToPx(12)
+                bottomMargin = dpToPx(4)
+            })
+        }
+    }
+
+    /** 堆叠柱状图背景：自底向上按卡片配色分段绘制，顶部圆角裁剪；支持选中其他柱时整体淡化 */
+    private class StackedBarDrawable(
+        private val segments: List<Pair<Int, Float>>,
+        private val topRadiusPx: Float
+    ) : Drawable() {
+        var dimmed: Boolean = false
+            set(value) {
+                if (field != value) {
+                    field = value
+                    invalidateSelf()
+                }
+            }
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val clipPath = Path()
+        private val rect = RectF()
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            val w = b.width().toFloat()
+            val h = b.height().toFloat()
+            if (w <= 0f || h <= 0f || segments.isEmpty()) return
+
+            rect.set(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat())
+            clipPath.reset()
+            clipPath.addRoundRect(
+                rect,
+                floatArrayOf(topRadiusPx, topRadiusPx, topRadiusPx, topRadiusPx, 0f, 0f, 0f, 0f),
+                Path.Direction.CW
+            )
+            val save = canvas.save()
+            canvas.clipPath(clipPath)
+
+            val total = segments.sumOf { it.second.toDouble() }.toFloat().coerceAtLeast(1e-6f)
+            var bottom = b.bottom.toFloat()
+            for (i in segments.indices) {
+                val (rawColor, frac) = segments[i]
+                paint.color = if (dimmed) ColorUtils.blendARGB(Palette.SURFACE, rawColor, 0.35f) else rawColor
+                val segH = (frac / total) * h
+                val top = if (i == segments.lastIndex) b.top.toFloat() else (bottom - segH).coerceAtLeast(b.top.toFloat())
+                canvas.drawRect(b.left.toFloat(), top, b.right.toFloat(), bottom, paint)
+                bottom = top
+            }
+            canvas.restoreToCount(save)
+        }
+
+        override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+        override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter }
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
     private fun dpToPx(dp: Int): Int = (dp * resources.displayMetrics.density).toInt()
 
     override fun onDestroyView() {
+        cardFilterPopup?.dismiss()
+        cardFilterPopup = null
+        lastCurrencies = emptyList()
+        lastCurrencyBarIsHeader = null
+        lastObservedPeriod = null
+        lastDateBarIsCustom = null
         super.onDestroyView()
         _binding = null
     }

@@ -1,7 +1,7 @@
 package com.example.nfctransit.model
 
 /** 自定义图表的分组维度 */
-enum class StatsDimension { TYPE, CITY, LINE, STATION, WEEKDAY, HOUR, MONTH, DATE;
+enum class StatsDimension { CARD, TYPE, CITY, LINE, STATION, WEEKDAY, HOUR, MONTH, DATE;
     /** 有序维度（时间类）保持自然顺序并补 0；其余按数值降序 */
     val isOrdered: Boolean get() = this == WEEKDAY || this == HOUR || this == MONTH || this == DATE
 }
@@ -82,7 +82,8 @@ data class CustomChartItem(
     val barPercent: Float,   // 所选指标占最大值 (0..1)
     val color: Int,
     val cityName: String = "",       // 线路/车站所属城市
-    val lineColor: String? = null
+    val lineColor: String? = null,
+    val displayName: String = ""     // 自定义显示名（如 CARD 维度的卡名+尾号）
 ) {
     companion object { const val OTHER_KEY = "__other__" }
 }

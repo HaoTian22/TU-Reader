@@ -67,24 +67,37 @@ class DonutChartView @JvmOverloads constructor(
     private var totalText = "¥0.00"
     private var centerLabel: String? = null
     private var details: List<Pair<String, String>>? = null
+    private var onSegmentSelected: ((Int) -> Unit)? = null
     private var selected = -1
 
     /**
      * centerLabel 为中心小标题，null = 默认"总开销"；
-     * details 与 segments 一一对应（名称, 数值文字），非 null 时可点选扇区
+     * details 与 segments 一一对应（名称, 数值文字），非 null 时可点选扇区并显示气泡；
+     * onSelect 在用户点选扇区变化时回调（-1 表示取消选中）。
      */
     fun setSegments(
         segments: List<CategorySpending>,
         totalText: String,
         centerLabel: String? = null,
-        details: List<Pair<String, String>>? = null
+        details: List<Pair<String, String>>? = null,
+        onSelect: ((Int) -> Unit)? = null
     ) {
         this.segments = segments
         this.totalText = totalText
         this.centerLabel = centerLabel
         this.details = details?.takeIf { it.size == segments.size }
+        this.onSegmentSelected = onSelect
         selected = -1
         invalidate()
+    }
+
+    /** 由外部图例行同步选中态（传 -1 取消选中） */
+    fun selectSegment(index: Int) {
+        val normalized = if (index in segments.indices) index else -1
+        if (selected != normalized) {
+            selected = normalized
+            invalidate()
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -174,11 +187,15 @@ class DonutChartView @JvmOverloads constructor(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (details == null || segments.isEmpty()) return false
+        if ((details == null && onSegmentSelected == null) || segments.isEmpty()) return false
         if (event.actionMasked == MotionEvent.ACTION_UP) {
             val index = segmentAt(event.x, event.y)
             val next = if (index == selected) -1 else index
-            if (next != selected) { selected = next; invalidate() }
+            if (next != selected) {
+                selected = next
+                invalidate()
+                onSegmentSelected?.invoke(next)
+            }
         }
         return true
     }

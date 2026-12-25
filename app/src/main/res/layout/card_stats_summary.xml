@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 统计摘要：一张白卡三栏（总消费 / 乘车次数 / 日均消费），栏间竖分隔线 -->
+<!-- 统计摘要：一张白卡三栏（总消费 / 乘车次数 / 日均消费），栏间竖分隔线；总览模式下方附加多色卡片占比条 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
@@ -8,48 +8,87 @@
     android:layout_marginTop="4dp"
     android:layout_marginEnd="20dp"
     android:background="@drawable/bg_card_plain"
-    android:baselineAligned="false"
-    android:orientation="horizontal"
+    android:orientation="vertical"
     android:paddingTop="18dp"
     android:paddingBottom="18dp">
 
-    <LinearLayout style="@style/StatsSummaryCell">
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:baselineAligned="false"
+        android:orientation="horizontal">
 
-        <TextView
-            style="@style/StatsSummaryLabel"
-            android:text="@string/stats_total_spending" />
+        <LinearLayout style="@style/StatsSummaryCell">
 
-        <TextView
-            android:id="@+id/sumTotalSpending"
-            style="@style/StatsSummaryValue"
-            android:text="¥0.00" />
+            <TextView
+                style="@style/StatsSummaryLabel"
+                android:text="@string/stats_total_spending" />
+
+            <TextView
+                android:id="@+id/sumTotalSpending"
+                style="@style/StatsSummaryValue"
+                android:text="¥0.00" />
+        </LinearLayout>
+
+        <View style="@style/StatsSummaryDivider" />
+
+        <LinearLayout style="@style/StatsSummaryCell">
+
+            <TextView
+                style="@style/StatsSummaryLabel"
+                android:text="@string/stats_ride_count" />
+
+            <TextView
+                android:id="@+id/sumRideCount"
+                style="@style/StatsSummaryValue"
+                tools:text="0 次" />
+        </LinearLayout>
+
+        <View style="@style/StatsSummaryDivider" />
+
+        <LinearLayout style="@style/StatsSummaryCell">
+
+            <TextView
+                style="@style/StatsSummaryLabel"
+                android:text="@string/stats_daily_avg" />
+
+            <TextView
+                android:id="@+id/sumAvgDaily"
+                style="@style/StatsSummaryValue"
+                android:text="¥0.00" />
+        </LinearLayout>
     </LinearLayout>
 
-    <View style="@style/StatsSummaryDivider" />
+    <!-- 总览模式：各卡片消费占比条 + 自动换行图例 -->
+    <LinearLayout
+        android:id="@+id/cardProportionSection"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:visibility="gone">
 
-    <LinearLayout style="@style/StatsSummaryCell">
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1px"
+            android:layout_marginStart="16dp"
+            android:layout_marginTop="14dp"
+            android:layout_marginEnd="16dp"
+            android:layout_marginBottom="12dp"
+            android:background="@color/line" />
 
-        <TextView
-            style="@style/StatsSummaryLabel"
-            android:text="@string/stats_ride_count" />
+        <com.example.nfctransit.ui.ProportionBarView
+            android:id="@+id/cardProportionBar"
+            android:layout_width="match_parent"
+            android:layout_height="8dp"
+            android:layout_marginStart="16dp"
+            android:layout_marginEnd="16dp" />
 
-        <TextView
-            android:id="@+id/sumRideCount"
-            style="@style/StatsSummaryValue"
-            tools:text="0 次" />
-    </LinearLayout>
-
-    <View style="@style/StatsSummaryDivider" />
-
-    <LinearLayout style="@style/StatsSummaryCell">
-
-        <TextView
-            style="@style/StatsSummaryLabel"
-            android:text="@string/stats_daily_avg" />
-
-        <TextView
-            android:id="@+id/sumAvgDaily"
-            style="@style/StatsSummaryValue"
-            android:text="¥0.00" />
+        <com.example.nfctransit.ui.FlowLayout
+            android:id="@+id/cardProportionLegend"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="16dp"
+            android:layout_marginTop="10dp"
+            android:layout_marginEnd="16dp" />
     </LinearLayout>
 </LinearLayout>

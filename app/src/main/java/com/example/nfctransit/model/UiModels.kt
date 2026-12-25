@@ -94,19 +94,37 @@ data class UiTransaction(
     val journeyHex: String? get() = sources.firstOrNull { it.sfi == 0x1E && it.hex != hex }?.hex
 }
 
+/** 排行中单个卡片的次数分段（总览模式常去车站/常坐线路用） */
+data class CardCountSegment(
+    val cardId: String,
+    val label: String,
+    val count: Int,
+    val color: Int
+)
+
 data class StationStat(
     val name: String,
     val count: Int,
     val barWidthPercent: Float,     // relative to max count (0..1)
-    val cityName: String = ""   // 车站所属城市，不同城市同名车站分开统计
+    val cityName: String = "",      // 车站所属城市，不同城市同名车站分开统计
+    val cardBreakdown: List<CardCountSegment> = emptyList()
 )
 
 data class LineStat(
     val name: String,
     val count: Int,
     val barWidthPercent: Float,
-    val cityName: String = "",   // 线路所属城市，不同城市同名线路分开统计
-    val lineColor: String? = null   // 线路颜色（"#RRGGBB"），药丸着色用；空白保持灰色
+    val cityName: String = "",      // 线路所属城市，不同城市同名线路分开统计
+    val lineColor: String? = null,  // 线路颜色（"#RRGGBB"），药丸着色用；空白保持灰色
+    val cardBreakdown: List<CardCountSegment> = emptyList()
+)
+
+/** 柱状图单个卡片的消费分段（总览模式堆叠柱用） */
+data class CardSpendingSegment(
+    val cardId: String,
+    val label: String,
+    val amountYuan: Double,
+    val color: Int
 )
 
 data class DailySpending(
@@ -118,7 +136,8 @@ data class DailySpending(
     val isMonth: Boolean = false,  // 柱代表整月（年视图 / 长自定义范围）
     val compactLabel: String = dayLabel,  // 稠密视图（整月 30+ 列）用的短标签
     val currency: String = "¥",    // 统计币种符号（多币种卡按所选币种统计）
-    val popupTitle: String = ""    // 自定义气泡标题（如跨年 "2025年3月" / 年柱 "2025"）；空则按默认规则生成
+    val popupTitle: String = "",   // 自定义气泡标题（如跨年 "2025年3月" / 年柱 "2025"）；空则按默认规则生成
+    val cardBreakdown: List<CardSpendingSegment> = emptyList() // 总览模式下各卡片消费明细
 )
 
 data class CategorySpending(
@@ -126,7 +145,8 @@ data class CategorySpending(
     val amountYuan: Double,
     val percent: Float,        // 占总支出的比例 (0..1)
     val color: Int,
-    val currency: String = "¥"
+    val currency: String = "¥",
+    val cardBreakdown: List<CardSpendingSegment> = emptyList()
 )
 
 /** 柱状图金额标签：3.0 -> ¥3，5.50 -> ¥5.5，5.55 -> ¥5.55（去掉多余的 ".00"） */

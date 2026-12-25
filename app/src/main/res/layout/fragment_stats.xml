@@ -31,13 +31,24 @@
                 android:textStyle="bold" />
 
             <TextView
+                android:id="@+id/tvStatsTitle"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
                 android:text="@string/stats_title"
                 android:textColor="@color/ink"
                 android:textSize="22sp"
                 android:textStyle="bold" />
+
+            <!-- 总览模式多币种切换（位于标题栏右侧，代替单卡徽标） -->
+            <com.example.nfctransit.ui.SlidingTabBar
+                android:id="@+id/headerCurrencyBar"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:visibility="gone" />
 
             <LinearLayout
                 android:id="@+id/cardBadge"
@@ -63,56 +74,89 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- 周期切换（固定在顶部，不随内容滚动）：统一分段胶囊滑轨，选中态由代码按主题色填充 -->
+        <!-- 总览模式：卡片筛选下拉框（多选 + 全选/反选/清空） -->
         <LinearLayout
-            android:id="@+id/periodSegmentGroup"
+            android:id="@+id/cardFilterDropdown"
+            android:layout_width="match_parent"
+            android:layout_height="40dp"
+            android:layout_marginStart="20dp"
+            android:layout_marginEnd="20dp"
+            android:layout_marginBottom="10dp"
+            android:background="@drawable/bg_nav_circle"
+            android:clickable="true"
+            android:contentDescription="@string/stats_cards_filter_cd"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/cardFilterDots"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal" />
+
+            <TextView
+                android:id="@+id/tvCardFilterSummary"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="8dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif-medium"
+                android:singleLine="true"
+                android:textColor="@color/ink"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/iconCardFilterChevron"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:importantForAccessibility="no"
+                android:text="&#xF078;"
+                android:textColor="@color/ink_3"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- 周期切换（固定在顶部，不随内容滚动）：带滑动高亮指示器的统一分段胶囊滑轨 -->
+        <com.example.nfctransit.ui.SlidingTabBar
+            android:id="@+id/periodTabBar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginStart="20dp"
             android:layout_marginTop="4dp"
             android:layout_marginEnd="20dp"
-            android:layout_marginBottom="10dp"
-            android:background="@drawable/bg_chip_default"
-            android:orientation="horizontal"
-            android:padding="3dp">
+            android:layout_marginBottom="10dp" />
 
-            <TextView
-                android:id="@+id/segWeek"
-                style="@style/StatsPeriodSegment"
-                android:text="@string/period_week" />
-
-            <TextView
-                android:id="@+id/segMonth"
-                style="@style/StatsPeriodSegment"
-                android:text="@string/period_month" />
-
-            <TextView
-                android:id="@+id/segYear"
-                style="@style/StatsPeriodSegment"
-                android:text="@string/period_year" />
-
-            <TextView
-                android:id="@+id/segAll"
-                style="@style/StatsPeriodSegment"
-                android:text="@string/period_all" />
-
-            <TextView
-                android:id="@+id/segCustom"
-                style="@style/StatsPeriodSegment"
-                android:text="@string/period_custom" />
-        </LinearLayout>
-
-        <!-- 多币种卡的统计币种切换（澳门通/八达通 + TU）：胶囊由代码生成，单币种时隐藏 -->
+        <!-- 单卡多币种卡的统计币种切换（澳门通/八达通 + TU）：左标签 + 右紧凑滑动胶囊 -->
         <LinearLayout
             android:id="@+id/currencyRow"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:background="@color/paper"
+            android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingStart="20dp"
+            android:paddingStart="24dp"
             android:paddingEnd="20dp"
-            android:paddingBottom="12dp"
-            android:visibility="gone" />
+            android:paddingBottom="10dp"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/stats_currency_label"
+                android:textColor="@color/ink_3"
+                android:textSize="13sp" />
+
+            <com.example.nfctransit.ui.SlidingTabBar
+                android:id="@+id/rowCurrencyBar"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content" />
+        </LinearLayout>
 
         <!-- 统一日期栏（固定在顶部，作用于下方全部统计）：周/月/年含前后翻页与回到当前，全部仅显示跨度，自定义显示可点选日期范围胶囊 -->
         <LinearLayout
@@ -249,6 +293,17 @@
                 android:text="@string/stats_spending_trend" />
 
             <include android:id="@+id/cardTrend" layout="@layout/card_spending_trend" />
+
+            <TextView
+                android:id="@+id/sectionByCardTitle"
+                style="@style/DetailSectionTitle"
+                android:text="@string/stats_by_card"
+                android:visibility="gone" />
+
+            <include
+                android:id="@+id/cardCards"
+                layout="@layout/card_spending_cards"
+                android:visibility="gone" />
 
             <TextView
                 style="@style/DetailSectionTitle"

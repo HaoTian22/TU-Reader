@@ -19,6 +19,14 @@
         <action
             android:id="@+id/action_home_to_cardInfo"
             app:destination="@id/cardInfoFragment" />
+        <action
+            android:id="@+id/action_home_to_overviewStats"
+            app:destination="@id/statsFragment">
+            <argument
+                android:name="overview"
+                android:defaultValue="true"
+                app:argType="boolean" />
+        </action>
     </fragment>
 
     <!-- 单卡概览：从首页卡包点卡进入；交易/统计/轨迹/卡片信息都从这里进入 -->
@@ -74,7 +82,12 @@
         android:id="@+id/statsFragment"
         android:name="com.example.nfctransit.ui.StatsFragment"
         android:label="Stats"
-        tools:layout="@layout/fragment_stats" />
+        tools:layout="@layout/fragment_stats">
+        <argument
+            android:name="overview"
+            android:defaultValue="false"
+            app:argType="boolean" />
+    </fragment>
 
     <fragment
         android:id="@+id/mapTraceFragment"

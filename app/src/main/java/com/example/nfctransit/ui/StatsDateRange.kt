@@ -1,5 +1,6 @@
 package com.example.nfctransit.ui
 
+import com.example.nfctransit.model.CardSpendingSegment
 import com.example.nfctransit.model.DailySpending
 import com.example.nfctransit.model.UiTransaction
 import java.util.Calendar
@@ -192,15 +193,54 @@ internal fun computeDailySpendingForPeriod(
     weekdayLabel: (String) -> String,
     dayOfMonthLabel: (Int) -> String,
     shortMonthLabel: (Int) -> String,
-    yearMonthPopupLabel: (Int, Int) -> String
+    yearMonthPopupLabel: (Int, Int) -> String,
+    cardMetaByTxn: Map<UiTransaction, CardChartMeta> = emptyMap(),
+    cardOrder: List<String> = emptyList()
 ): List<DailySpending> {
     // 充值金额也是正数，必须排除，否则会把充值算进每日消费
     val dayMap = mutableMapOf<String, Double>() // "yyyy-MM-dd" -> 金额
+    val trackCards = cardMetaByTxn.isNotEmpty()
+    val metaById = if (trackCards) mutableMapOf<String, CardChartMeta>() else null
+    val dayCardMap = if (trackCards) mutableMapOf<String, MutableMap<String, Double>>() else null
+    val cardRank = if (trackCards) cardOrder.withIndex().associate { it.value to it.index } else emptyMap()
+
     for (t in uiTxns) {
         if (t.typeHex == "02" || t.amountText.startsWith("+") || t.amountYuan <= 0) continue
         if (t.date.length == 10 && parseStrictIsoDate(t.date) != null) {
             dayMap[t.date] = (dayMap[t.date] ?: 0.0) + t.amountYuan
+            if (trackCards) {
+                val meta = cardMetaByTxn[t]
+                if (meta != null) {
+                    metaById!![meta.cardId] = meta
+                    val bucket = dayCardMap!!.getOrPut(t.date) { mutableMapOf() }
+                    bucket[meta.cardId] = (bucket[meta.cardId] ?: 0.0) + t.amountYuan
+                }
+            }
         }
+    }
+
+    fun breakdownFrom(map: Map<String, Double>?): List<CardSpendingSegment> {
+        if (!trackCards || map.isNullOrEmpty()) return emptyList()
+        return map.entries
+            .filter { it.value > 0.0 }
+            .sortedBy { cardRank[it.key] ?: Int.MAX_VALUE }
+            .mapNotNull { (cardId, amt) ->
+                val meta = metaById!![cardId] ?: return@mapNotNull null
+                CardSpendingSegment(cardId, meta.label, amt, meta.color)
+            }
+    }
+
+    fun rollupCardMap(keySelector: (String) -> String): Map<String, MutableMap<String, Double>> {
+        if (!trackCards) return emptyMap()
+        val out = mutableMapOf<String, MutableMap<String, Double>>()
+        for ((date, perCard) in dayCardMap!!) {
+            val bucketKey = keySelector(date)
+            val dest = out.getOrPut(bucketKey) { mutableMapOf() }
+            for ((cardId, amt) in perCard) {
+                dest[cardId] = (dest[cardId] ?: 0.0) + amt
+            }
+        }
+        return out
     }
 
     // 本周：周一~周日完整 7 天，无数据补 0，标签为星期
@@ -214,7 +254,8 @@ internal fun computeDailySpendingForPeriod(
                 amountYuan = amt,
                 barHeightPercent = (amt / max).toFloat(),
                 isToday = date == today,
-                date = date
+                date = date,
+                cardBreakdown = breakdownFrom(dayCardMap?.get(date))
             )
         }
     }
@@ -234,7 +275,8 @@ internal fun computeDailySpendingForPeriod(
                 amountYuan = amt,
                 barHeightPercent = (amt / max).toFloat(),
                 isToday = date == today,
-                date = date
+                date = date,
+                cardBreakdown = breakdownFrom(dayCardMap?.get(date))
             )
         }
     }
@@ -245,6 +287,7 @@ internal fun computeDailySpendingForPeriod(
         for ((date, amt) in dayMap) {
             monthMap[date.take(7)] = (monthMap[date.take(7)] ?: 0.0) + amt
         }
+        val monthCardMap = rollupCardMap { it.take(7) }
         val max = monthMap.values.maxOrNull()?.takeIf { it > 0 } ?: 1.0
         val year = winStart.take(4)
         return (1..12).map { m ->
@@ -257,7 +300,8 @@ internal fun computeDailySpendingForPeriod(
                 amountYuan = amt,
                 barHeightPercent = (amt / max).toFloat(),
                 date = "$key-01",
-                popupTitle = label
+                popupTitle = label,
+                cardBreakdown = breakdownFrom(monthCardMap[key])
             )
         }
     }
@@ -290,7 +334,8 @@ internal fun computeDailySpendingForPeriod(
                 amountYuan = amt,
                 barHeightPercent = (amt / max).toFloat(),
                 isToday = date == today,
-                date = date
+                date = date,
+                cardBreakdown = breakdownFrom(dayCardMap?.get(date))
             )
         }
     }
@@ -315,6 +360,7 @@ internal fun computeDailySpendingForPeriod(
         for ((date, amt) in dayMap) {
             monthMap[date.take(7)] = (monthMap[date.take(7)] ?: 0.0) + amt
         }
+        val monthCardMap = rollupCardMap { it.take(7) }
         val monthMax = monthMap.values.maxOrNull()?.takeIf { it > 0 } ?: 1.0
         val multiYear = startParts.first != endParts.first
         val dense = monthKeys.size > 12
@@ -335,7 +381,8 @@ internal fun computeDailySpendingForPeriod(
                 amountYuan = amt,
                 barHeightPercent = (amt / monthMax).toFloat(),
                 date = "$key-01",
-                popupTitle = if (multiYear) yearMonthPopupLabel(yr, mo) else shortMonthLabel(mo)
+                popupTitle = if (multiYear) yearMonthPopupLabel(yr, mo) else shortMonthLabel(mo),
+                cardBreakdown = breakdownFrom(monthCardMap[key])
             )
         }
     }
@@ -346,6 +393,7 @@ internal fun computeDailySpendingForPeriod(
         val yr = date.take(4).toIntOrNull() ?: continue
         yearMap[yr] = (yearMap[yr] ?: 0.0) + amt
     }
+    val yearCardMap = rollupCardMap { it.take(4) }
     val yearMax = yearMap.values.maxOrNull()?.takeIf { it > 0 } ?: 1.0
     val years = (startParts.first..endParts.first).toList()
     val labelIndices = if (years.size > 8) thinnedLabelIndices(years.size, 6) else null
@@ -359,7 +407,8 @@ internal fun computeDailySpendingForPeriod(
             amountYuan = amt,
             barHeightPercent = (amt / yearMax).toFloat(),
             date = "%04d-01-01".format(Locale.US, yr),
-            popupTitle = yr.toString()
+            popupTitle = yr.toString(),
+            cardBreakdown = breakdownFrom(yearCardMap[yr.toString()])
         )
     }
 }
