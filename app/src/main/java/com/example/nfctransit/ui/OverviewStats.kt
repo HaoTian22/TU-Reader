@@ -7,6 +7,7 @@ import com.example.nfctransit.model.UiTransaction
 import com.example.nfctransit.model.currency
 import java.util.IdentityHashMap
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /** 总览统计中单张卡的图表元数据 */
 internal data class CardChartMeta(
@@ -227,6 +228,38 @@ private fun aggregateSpendingWithCards(
                 cardBreakdown = breakdown
             )
         }
+}
+
+/** 环形图卡片条目较多时改为上下堆叠（圆环居中在上、图例全宽在下） */
+internal fun shouldStackDonutChartVertically(itemCount: Int): Boolean = itemCount >= 6
+
+/** 任意一行在「名称 + 金额 + 百分比」单行排布时超宽，则整体切到双行排版（名称在上、金额与百分比在下） */
+internal fun shouldWrapDonutLegendRows(
+    rowWidthsPx: List<Triple<Float, Float, Float>>,
+    availableTextWidthPx: Float,
+    minNameValueGapPx: Float,
+    amountPercentGapPx: Float
+): Boolean = rowWidthsPx.any { (nameW, amountW, pctW) ->
+    nameW + minNameValueGapPx + amountW + amountPercentGapPx + pctW > availableTextWidthPx
+}
+
+/** 百分比文案：正值但四舍五入为 0% 时显示 <1%，避免小占比误读为 0% */
+internal fun formatSharePercent(percent: Float): String {
+    if (percent <= 0f) return "0%"
+    val rounded = (percent * 100.0).roundToInt()
+    return if (rounded == 0) "<1%" else "$rounded%"
+}
+
+/** 根据 12 点方向顺时针角度（可任意实数）命中对应扇区索引；空列表返回 -1 */
+internal fun donutSegmentIndexForAngle(percents: List<Float>, angleDegrees: Double): Int {
+    if (percents.isEmpty()) return -1
+    val angle = ((angleDegrees % 360.0) + 360.0) % 360.0
+    var start = 0.0
+    percents.forEachIndexed { i, p ->
+        start += p.coerceAtLeast(0f) * 360.0
+        if (angle < start) return i
+    }
+    return percents.lastIndex
 }
 
 private fun circularHueDistance(a: Float, b: Float): Float {

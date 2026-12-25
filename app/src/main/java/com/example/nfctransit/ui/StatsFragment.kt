@@ -19,6 +19,7 @@ import android.text.Spanned
 import android.text.style.AbsoluteSizeSpan
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -53,6 +54,7 @@ import com.example.nfctransit.model.DailySpending
 import com.example.nfctransit.model.LineStat
 import com.example.nfctransit.model.StationStat
 import com.example.nfctransit.model.amountLabel
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 class StatsFragment : Fragment(R.layout.fragment_stats) {
@@ -72,6 +74,8 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
     private var trendBars: List<Pair<View, Int>> = emptyList()
     private var trendData: List<DailySpending> = emptyList()
     private var cardFilterPopup: PopupWindow? = null
+    private var periodPopup: PopupWindow? = null
+    private var currencyPopup: PopupWindow? = null
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -94,16 +98,23 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
         binding.sectionByCardTitle.visibility = if (isOverview) View.VISIBLE else View.GONE
         binding.cardCards.root.visibility = if (isOverview) View.VISIBLE else View.GONE
 
-        // 回到当前周期按钮的 ↻ 图标与前后周期箭头、自定义日期胶囊图标用 FontAwesome 渲染
+        // FontAwesome 图标
         val fa = Typeface.createFromAsset(requireContext().assets, "fonts/fa-solid-900.otf")
-        binding.btnBackCurrent.setIconLabel(fa, "\uF2EA", getString(R.string.stats_now)) // fa-rotate-left
+        binding.btnBackCurrent.typeface = fa
         binding.btnPrevPeriod.typeface = fa
         binding.btnNextPeriod.typeface = fa
-        binding.iconCustomCalendar.typeface = fa
-        binding.iconCustomEdit.typeface = fa
+        binding.iconPeriodChevron.typeface = fa
+        binding.iconDateEdit.typeface = fa
+        binding.iconCurrencyChevron.typeface = fa
         binding.iconCardFilterChevron.typeface = fa
+        // 透明胶囊背景保证全局水波纹按圆/胶囊形状裁剪
+        binding.btnPrevPeriod.background = pillDrawable(Color.TRANSPARENT)
+        binding.btnNextPeriod.background = pillDrawable(Color.TRANSPARENT)
+        binding.btnBackCurrent.background = pillDrawable(Color.TRANSPARENT)
+        binding.dateRangeClickArea.background = pillDrawable(Color.TRANSPARENT)
         setupCustomChart(fa)
 
+        binding.currencyDropdown.setOnClickListener { showCurrencyDropdown() }
         if (isOverview) {
             binding.cardFilterDropdown.setOnClickListener { showCardFilterDropdown() }
             viewModel.cards.observe(viewLifecycleOwner) { renderCardFilterSummary() }
@@ -119,20 +130,18 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
             if (event.action == MotionEvent.ACTION_DOWN) selectTrendBar(-1, toggle = false)
             false
         }
+        binding.rootScroll.setOnScrollChangeListener { _, _, scrollY, _, _ ->
+            binding.headerDivider.alpha = if (scrollY > 0) 1f else 0f
+        }
 
-        setupSegments()
+        setupPeriodControls()
 
-        // 自定义日期范围：点开日期范围弹窗，改完实时重算
-        binding.customRangePill.setOnClickListener { showCustomRangeDialog() }
         viewModel.customRange.observe(viewLifecycleOwner) { (start, end) ->
-            binding.tvCustomRange.text =
-                formatPeriodRange(start, end).ifEmpty { getString(R.string.date_range_pick) }
+            if (currentPeriod == StatsPeriods.CUSTOM) {
+                animateRangeText(formatPeriodRange(start, end).ifEmpty { getString(R.string.date_range_pick) })
+            }
         }
-        viewModel.statsPeriod.observe(viewLifecycleOwner) { period ->
-            val animate = lastObservedPeriod != null && lastObservedPeriod != period
-            lastObservedPeriod = period
-            updateSegmentSelection(animate = animate)
-        }
+        viewModel.statsPeriod.observe(viewLifecycleOwner) { updatePeriodControls() }
 
         // 主题色：总览模式固定 Palette.ACCENT；单卡模式跟随卡片
         viewModel.mainAccent.observe(viewLifecycleOwner) { accent ->
@@ -141,13 +150,12 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
             binding.btnPrevPeriod.setTextColor(accentColor)
             binding.btnNextPeriod.setTextColor(accentColor)
             binding.btnBackCurrent.setTextColor(accentColor)
-            binding.iconCustomCalendar.setTextColor(accentColor)
+            binding.tvPeriodLabel.setTextColor(accentColor)
+            binding.iconPeriodChevron.setTextColor(accentColor)
             binding.tvCardBadge.setTextColor(accentColor)
-            binding.headerCurrencyBar.setAccentColor(accentColor)
-            binding.rowCurrencyBar.setAccentColor(accentColor)
             binding.cardCustom.chartTypeGroup.setAccentColor(accentColor)
-            updateCardBadgeBg()
-            updateSegmentSelection(animate = false)
+            updateAccentPills()
+            updatePeriodControls()
             viewModel.customChartConfig.value?.let { bindCustomOptions(it, animate = false) }
             viewModel.customChart.value?.let { bindCustomChart(it) }
         }
@@ -172,7 +180,10 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
         }
 
         viewModel.periodRange.observe(viewLifecycleOwner) { range ->
-            binding.tvPeriodRange.text = range
+            val text = if (currentPeriod == StatsPeriods.CUSTOM && range.isEmpty()) {
+                getString(R.string.date_range_pick)
+            } else range
+            animateRangeText(text)
         }
 
         viewModel.statsSummary.observe(viewLifecycleOwner) { summary ->
@@ -203,22 +214,53 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
         viewModel.cardSpending.observe(viewLifecycleOwner) { items ->
             bindCardProportionSummary(items)
             if (isOverview) {
+                val card = binding.cardCards
                 val total = items.sumOf { it.amountYuan }
                 val currency = items.firstOrNull()?.currency ?: viewModel.statsCurrency.value ?: "¥"
-                binding.cardCards.donutChart.setSegments(
-                    items,
-                    "$currency${String.format("%.2f", total)}",
+                val legendWidthPx = applyDonutCardLayout(card.chartRow, card.donutChart, card.cardLegend, items.size)
+                val rowViews = mutableListOf<LinearLayout>()
+                var selectedIdx = -1
+
+                fun renderSelectedRow() {
+                    rowViews.forEachIndexed { i, row ->
+                        (row.background as? GradientDrawable)?.setColor(
+                            if (i == selectedIdx) Palette.FILL else Color.TRANSPARENT
+                        )
+                    }
+                }
+
+                card.donutChart.setSegments(
+                    segments = items,
+                    totalText = "$currency${String.format("%.2f", total)}",
                     details = items.map {
                         it.name to "$currency${String.format("%.2f", it.amountYuan)} ${String.format("%.1f%%", it.percent * 100)}"
+                    },
+                    onSelect = { idx ->
+                        selectedIdx = idx
+                        renderSelectedRow()
                     }
                 )
-                bindSpendingLegend(binding.cardCards.cardLegend, items, label = { it })
+                bindSpendingLegend(
+                    container = card.cardLegend,
+                    items = items,
+                    legendWidthPx = legendWidthPx,
+                    label = { it },
+                    outRows = rowViews,
+                    onRowClick = { idx ->
+                        val next = if (selectedIdx == idx) -1 else idx
+                        selectedIdx = next
+                        card.donutChart.selectSegment(next)
+                        renderSelectedRow()
+                    }
+                )
+                renderSelectedRow()
             }
         }
 
         viewModel.categorySpending.observe(viewLifecycleOwner) { items ->
             val card = binding.cardCategories
             bindInteractiveDonutCard(
+                chartRow = card.chartRow,
                 donut = card.donutChart,
                 legend = card.categoryLegend,
                 breakdownHint = card.breakdownHint,
@@ -236,6 +278,7 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
         viewModel.citySpending.observe(viewLifecycleOwner) { items ->
             val card = binding.cardCities
             bindInteractiveDonutCard(
+                chartRow = card.chartRow,
                 donut = card.donutChart,
                 legend = card.cityLegend,
                 breakdownHint = card.breakdownHint,
@@ -632,41 +675,111 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
         }
     }
 
-    private var lastCurrencies: List<String> = emptyList()
-    private var lastCurrencyBarIsHeader: Boolean? = null
-    private var lastObservedPeriod: String? = null
-    private var lastDateBarIsCustom: Boolean? = null
+    private var lastRangeText: String? = null
+
+    private fun pillDrawable(color: Int) = GradientDrawable().apply {
+        cornerRadius = dpToPx(999).toFloat()
+        setColor(color)
+    }
+
+    private fun animateChevron(chevron: View?, open: Boolean) {
+        chevron?.animate()?.rotation(if (open) 180f else 0f)?.setDuration(180L)?.start()
+    }
+
+    private fun animateRangeText(next: String) {
+        val tv = binding.tvPeriodRange
+        if (lastRangeText == next) return
+        val shouldAnimate = lastRangeText != null
+        lastRangeText = next
+        if (!shouldAnimate) {
+            tv.animate().cancel()
+            tv.alpha = 1f
+            tv.text = next
+            return
+        }
+        tv.animate().cancel()
+        tv.alpha = 0f
+        tv.text = next
+        tv.animate().alpha(1f).setDuration(130L).start()
+    }
 
     private fun bindCurrencyChips() {
         val currencies = viewModel.statsCurrencies.value.orEmpty()
         val hasMulti = currencies.size > 1
-        binding.headerCurrencyBar.visibility = if (isOverview && hasMulti) View.VISIBLE else View.GONE
-        binding.currencyRow.visibility = if (!isOverview && hasMulti) View.VISIBLE else View.GONE
+        binding.currencyDropdown.visibility = if (hasMulti) View.VISIBLE else View.GONE
         if (!hasMulti) {
-            lastCurrencies = emptyList()
-            lastCurrencyBarIsHeader = null
+            currencyPopup?.dismiss()
             return
         }
-        val activeBar = if (isOverview) binding.headerCurrencyBar else binding.rowCurrencyBar
-        val selectedIdx = currencies.indexOf(viewModel.statsCurrency.value).coerceAtLeast(0)
-        activeBar.setAccentColor(accentColor)
-        if (lastCurrencies == currencies && lastCurrencyBarIsHeader == isOverview) {
-            activeBar.selectIndex(selectedIdx, animate = true)
-            return
+        val selected = viewModel.statsCurrency.value ?: currencies.first()
+        binding.tvCurrencyLabel.text = selected.trim()
+    }
+
+    private fun showCurrencyDropdown() {
+        val anchor = _binding?.currencyDropdown ?: return
+        val ctx = requireContext()
+        val currencies = viewModel.statsCurrencies.value.orEmpty()
+        if (currencies.size <= 1) return
+        currencyPopup?.dismiss()
+
+        val selected = viewModel.statsCurrency.value ?: currencies.first()
+        val container = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dpToPx(6), dpToPx(2), dpToPx(6), dpToPx(2))
         }
-        lastCurrencies = currencies
-        lastCurrencyBarIsHeader = isOverview
-        activeBar.setTabs(
-            items = currencies.map { SlidingTabBar.TabItem(label = it.trim()) },
-            selectedIndex = selectedIdx,
-            textSizeSp = 12f,
-            tabHeightDp = 30,
-            fillWidth = false,
-            horizontalPaddingDp = 12,
-            minTabWidthDp = 44
-        ) { idx ->
-            currencies.getOrNull(idx)?.let(viewModel::setStatsCurrency)
+        val activeBgColor = ColorUtils.blendARGB(Palette.SURFACE, accentColor, 0.12f)
+        var popupRef: PopupWindow? = null
+
+        currencies.forEach { currency ->
+            val active = currency == selected
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dpToPx(40)
+                setPadding(dpToPx(12), dpToPx(6), dpToPx(12), dpToPx(6))
+                background = GradientDrawable().apply {
+                    cornerRadius = dpToPx(10).toFloat()
+                    setColor(if (active) activeBgColor else Color.TRANSPARENT)
+                }
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    popupRef?.dismiss()
+                    if (!active) viewModel.setStatsCurrency(currency)
+                }
+                addView(TextView(ctx).apply {
+                    text = currency.trim()
+                    textSize = 14f
+                    setTextColor(if (active) accentColor else Palette.INK)
+                    typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                if (active) {
+                    addView(TextView(ctx).apply {
+                        text = "\uF00C" // fa-check
+                        typeface = faTypeface
+                        textSize = 11f
+                        setTextColor(accentColor)
+                    })
+                }
+            }
+            container.addView(row)
         }
+
+        val popupWidth = maxOf(anchor.width, dpToPx(104))
+        val popup = PopupWindow(container, popupWidth, ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
+            setBackgroundDrawable(ContextCompat.getDrawable(ctx, R.drawable.bg_dropdown_popup))
+            elevation = dpToPx(8).toFloat()
+            isOutsideTouchable = true
+            setOnDismissListener {
+                animateChevron(_binding?.iconCurrencyChevron, open = false)
+                if (currencyPopup === this) currencyPopup = null
+            }
+        }
+        popupRef = popup
+        currencyPopup = popup
+        animateChevron(binding.iconCurrencyChevron, open = true)
+        container.keepTouchFeedback()
+        popup.showAsDropDown(anchor, anchor.width - popupWidth, dpToPx(6))
     }
 
     private val currentPeriod: String
@@ -676,49 +789,103 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
         StatsPeriods.WEEK to R.string.period_week,
         StatsPeriods.MONTH to R.string.period_month,
         StatsPeriods.YEAR to R.string.period_year,
-        StatsPeriods.ALL to R.string.period_all,
+        StatsPeriods.ALL to R.string.stats_all_time,
         StatsPeriods.CUSTOM to R.string.period_custom
     )
 
-    private fun setupSegments() {
-        val initialIdx = periodOrder.indexOfFirst { it.first == currentPeriod }.coerceAtLeast(0)
-        binding.periodTabBar.setAccentColor(accentColor)
-        binding.periodTabBar.setTabs(
-            items = periodOrder.map { (_, res) -> SlidingTabBar.TabItem(getString(res)) },
-            selectedIndex = initialIdx,
-            textSizeSp = 13f,
-            tabHeightDp = 34,
-            fillWidth = true,
-            horizontalPaddingDp = 4
-        ) { idx ->
-            val period = periodOrder.getOrNull(idx)?.first ?: return@setTabs
-            if (period == StatsPeriods.CUSTOM) {
-                val (start, end) = viewModel.customRange.value ?: ("" to "")
-                if (currentPeriod == StatsPeriods.CUSTOM || start.isEmpty() || end.isEmpty()) {
-                    showCustomRangeDialog()
-                } else {
-                    viewModel.setStatsPeriod(StatsPeriods.CUSTOM)
+    private fun setupPeriodControls() {
+        binding.periodDropdown.setOnClickListener { showPeriodDropdown() }
+        binding.dateRangeClickArea.setOnClickListener {
+            showCustomRangeDialog(prefillFromCurrentWindow = currentPeriod != StatsPeriods.CUSTOM)
+        }
+        updateAccentPills()
+        updatePeriodControls()
+    }
+
+    private fun showPeriodDropdown() {
+        val anchor = _binding?.periodDropdown ?: return
+        val ctx = requireContext()
+        periodPopup?.dismiss()
+
+        val activePeriod = currentPeriod
+        val container = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dpToPx(6), dpToPx(2), dpToPx(6), dpToPx(2))
+        }
+        val activeBgColor = ColorUtils.blendARGB(Palette.SURFACE, accentColor, 0.12f)
+        var popupRef: PopupWindow? = null
+
+        periodOrder.forEach { (period, res) ->
+            val active = period == activePeriod
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dpToPx(42)
+                setPadding(dpToPx(12), dpToPx(6), dpToPx(12), dpToPx(6))
+                background = GradientDrawable().apply {
+                    cornerRadius = dpToPx(10).toFloat()
+                    setColor(if (active) activeBgColor else Color.TRANSPARENT)
                 }
-            } else {
-                viewModel.setStatsPeriod(period)
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    popupRef?.dismiss()
+                    if (period == StatsPeriods.CUSTOM) {
+                        val (start, end) = viewModel.customRange.value ?: ("" to "")
+                        if (activePeriod == StatsPeriods.CUSTOM || start.isEmpty() || end.isEmpty()) {
+                            showCustomRangeDialog(prefillFromCurrentWindow = activePeriod != StatsPeriods.CUSTOM)
+                        } else {
+                            viewModel.setStatsPeriod(StatsPeriods.CUSTOM)
+                        }
+                    } else if (!active) {
+                        viewModel.setStatsPeriod(period)
+                    }
+                }
+                addView(TextView(ctx).apply {
+                    setText(res)
+                    textSize = 14f
+                    setTextColor(if (active) accentColor else Palette.INK)
+                    typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                if (active) {
+                    addView(TextView(ctx).apply {
+                        text = "\uF00C" // fa-check
+                        typeface = faTypeface
+                        textSize = 11f
+                        setTextColor(accentColor)
+                    })
+                }
+            }
+            container.addView(row)
+        }
+
+        val popupWidth = maxOf(anchor.width, dpToPx(152))
+        val popup = PopupWindow(container, popupWidth, ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
+            setBackgroundDrawable(ContextCompat.getDrawable(ctx, R.drawable.bg_dropdown_popup))
+            elevation = dpToPx(8).toFloat()
+            isOutsideTouchable = true
+            setOnDismissListener {
+                animateChevron(_binding?.iconPeriodChevron, open = false)
+                if (periodPopup === this) periodPopup = null
             }
         }
+        popupRef = popup
+        periodPopup = popup
+        animateChevron(binding.iconPeriodChevron, open = true)
+        container.keepTouchFeedback()
+        popup.showAsDropDown(anchor, 0, dpToPx(6))
     }
 
-    private fun updateCardBadgeBg() {
-        // 卡信息标签背景用主题色淡色填充（胶囊形）
-        val bg = ColorUtils.blendARGB(Palette.SURFACE, accentColor, 0.12f)
-        binding.cardBadge.background = GradientDrawable().apply {
-            cornerRadius = dpToPx(999).toFloat()
-            setColor(bg)
-        }
+    private fun updateAccentPills() {
+        val bgColor = ColorUtils.blendARGB(Palette.SURFACE, accentColor, 0.12f)
+        binding.cardBadge.background = pillDrawable(bgColor)
+        binding.periodDropdown.background = pillDrawable(bgColor)
     }
 
-    private fun updateSegmentSelection(animate: Boolean = true) {
+    private fun updatePeriodControls() {
         val period = currentPeriod
-        val idx = periodOrder.indexOfFirst { it.first == period }.coerceAtLeast(0)
-        binding.periodTabBar.setAccentColor(accentColor)
-        binding.periodTabBar.selectIndex(idx, animate = animate)
+        val labelRes = periodOrder.firstOrNull { it.first == period }?.second ?: R.string.period_week
+        binding.tvPeriodLabel.setText(labelRes)
 
         val isNavigable = period == StatsPeriods.WEEK ||
             period == StatsPeriods.MONTH ||
@@ -728,38 +895,22 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
         binding.btnNextPeriod.visibility = if (isNavigable) View.VISIBLE else View.GONE
         binding.btnBackCurrent.visibility =
             if (isNavigable && (viewModel.periodOffset.value ?: 0) != 0) View.VISIBLE else View.GONE
-
-        val barChanged = lastDateBarIsCustom != null && lastDateBarIsCustom != isCustom
-        lastDateBarIsCustom = isCustom
-        if (barChanged && animate) {
-            val showing = if (isCustom) binding.customRangePill else binding.periodCenterContainer
-            val hiding = if (isCustom) binding.periodCenterContainer else binding.customRangePill
-            hiding.animate().cancel()
-            hiding.visibility = View.GONE
-            hiding.alpha = 1f
-            showing.animate().cancel()
-            showing.alpha = 0f
-            showing.visibility = View.VISIBLE
-            showing.animate().alpha(1f).setDuration(140L).start()
-        } else {
-            binding.periodCenterContainer.animate().cancel()
-            binding.customRangePill.animate().cancel()
-            binding.periodCenterContainer.alpha = 1f
-            binding.customRangePill.alpha = 1f
-            binding.periodCenterContainer.visibility = if (isCustom) View.GONE else View.VISIBLE
-            binding.customRangePill.visibility = if (isCustom) View.VISIBLE else View.GONE
-        }
+        binding.iconDateEdit.visibility = if (isCustom) View.VISIBLE else View.GONE
     }
 
     /** 弹出日期范围弹窗（主题色跟随卡片），确定后实时重算统计 */
-    private fun showCustomRangeDialog() {
-        val current = viewModel.customRange.value ?: ("" to "")
+    private fun showCustomRangeDialog(prefillFromCurrentWindow: Boolean = false) {
+        val (prefillStart, prefillEnd) = if (prefillFromCurrentWindow) {
+            viewModel.currentDisplayedDateRange()
+        } else {
+            viewModel.customRange.value ?: ("" to "")
+        }
         val bounds = viewModel.selectedCardDateBounds()
         DateRangeDialog.show(
             context = requireContext(),
             accentColor = accentColor,
-            initialStart = current.first.ifEmpty { null },
-            initialEnd = current.second.ifEmpty { null },
+            initialStart = prefillStart.ifEmpty { null },
+            initialEnd = prefillEnd.ifEmpty { null },
             minDataDate = bounds?.first,
             maxDataDate = bounds?.second
         ) { start, end ->
@@ -1043,10 +1194,47 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
     }
 
     /**
-     * 环形图卡片：总览模式支持点按扇区或图例行展开各卡片占比面板；
-     * 单卡模式支持点按扇区弹出名称/金额/占比气泡。
+     * 环形图卡片：总览模式支持点按/滑动扇区或点按图例行展开各卡片占比面板；
+     * 单卡模式支持点按/滑动扇区弹出名称/金额/占比气泡。
      */
+    private fun applyDonutCardLayout(
+        chartRow: LinearLayout,
+        donut: DonutChartView,
+        legend: LinearLayout,
+        itemCount: Int
+    ): Int {
+        val stacked = shouldStackDonutChartVertically(itemCount)
+        val fallbackRowW = resources.displayMetrics.widthPixels - dpToPx(72)
+        val rowW = chartRow.width.takeIf { it > 0 } ?: fallbackRowW
+        return if (stacked) {
+            chartRow.orientation = LinearLayout.VERTICAL
+            chartRow.gravity = Gravity.CENTER_HORIZONTAL
+            donut.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dpToPx(148)
+            )
+            legend.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            legend.setPaddingRelative(0, dpToPx(12), 0, 0)
+            rowW.coerceAtLeast(dpToPx(80))
+        } else {
+            chartRow.orientation = LinearLayout.HORIZONTAL
+            chartRow.gravity = Gravity.CENTER_VERTICAL
+            donut.layoutParams = LinearLayout.LayoutParams(dpToPx(132), dpToPx(132))
+            legend.layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
+            )
+            legend.setPaddingRelative(dpToPx(12), 0, 0, 0)
+            (rowW - dpToPx(132 + 12)).coerceAtLeast(dpToPx(80))
+        }
+    }
+
     private fun bindInteractiveDonutCard(
+        chartRow: LinearLayout,
         donut: DonutChartView,
         legend: LinearLayout,
         breakdownHint: TextView,
@@ -1061,16 +1249,16 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
     ) {
         val total = items.sumOf { it.amountYuan }
         val currency = items.firstOrNull()?.currency ?: viewModel.statsCurrency.value ?: "¥"
+        val legendWidthPx = applyDonutCardLayout(chartRow, donut, legend, items.size)
         val hasBreakdown = isOverview && items.any { it.cardBreakdown.isNotEmpty() }
         val rowViews = mutableListOf<LinearLayout>()
         var selectedIdx = -1
 
         fun renderBreakdownPanel() {
             rowViews.forEachIndexed { i, row ->
-                row.background = GradientDrawable().apply {
-                    cornerRadius = dpToPx(8).toFloat()
-                    setColor(if (i == selectedIdx) Palette.FILL else Color.TRANSPARENT)
-                }
+                (row.background as? GradientDrawable)?.setColor(
+                    if (i == selectedIdx) Palette.FILL else Color.TRANSPARENT
+                )
             }
             if (!hasBreakdown) {
                 breakdownHint.visibility = View.GONE
@@ -1089,7 +1277,7 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
                 shape = GradientDrawable.OVAL
                 setColor(item.color)
             }
-            breakdownTitle.text = getString(R.string.stats_breakdown_by_card, label(item.name))
+            breakdownTitle.text = MetaText.withDim(label(item.name), getString(R.string.stats_breakdown_by_card))
             breakdownTotal.text = "${item.currency}${String.format("%.2f", item.amountYuan)}"
             val itemTotal = item.amountYuan.coerceAtLeast(1e-6)
             breakdownBar.setSegments(item.cardBreakdown.map { it.color to (it.amountYuan / itemTotal).toFloat() })
@@ -1117,6 +1305,7 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
         bindSpendingLegend(
             container = legend,
             items = items,
+            legendWidthPx = legendWidthPx,
             label = label,
             outRows = rowViews,
             onRowClick = { idx ->
@@ -1157,6 +1346,7 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
     private fun bindSpendingLegend(
         container: LinearLayout,
         items: List<CategorySpending>,
+        legendWidthPx: Int,
         label: (String) -> String,
         outRows: MutableList<LinearLayout>? = null,
         onRowClick: ((Int) -> Unit)? = null
@@ -1174,11 +1364,54 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
             container.addView(emptyView)
             return
         }
+
+        val mediumTf = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        val namePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = spToPx(13f)
+            typeface = Typeface.DEFAULT
+        }
+        val amountPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = spToPx(13f)
+            typeface = mediumTf
+        }
+        val pctPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = spToPx(11.5f)
+            typeface = Typeface.DEFAULT
+        }
+        val prepared = items.map { item ->
+            val nameText = label(item.name)
+            val amountText = "${item.currency}${String.format("%.2f", item.amountYuan)}"
+            val pctText = formatSharePercent(item.percent)
+            Triple(nameText, amountText, pctText)
+        }
+        val rawWidths = prepared.map { (n, a, p) ->
+            Triple(namePaint.measureText(n), amountPaint.measureText(a), pctPaint.measureText(p))
+        }
+        val maxPctW = rawWidths.maxOfOrNull { it.third } ?: 0f
+        val measuredRows = rawWidths.map { (n, a, _) -> Triple(n, a, maxPctW) }
+        val availableTextW = (legendWidthPx - dpToPx(12 + 16)).coerceAtLeast(dpToPx(40)).toFloat()
+        val stacked = shouldWrapDonutLegendRows(
+            rowWidthsPx = measuredRows,
+            availableTextWidthPx = availableTextW,
+            minNameValueGapPx = dpToPx(10).toFloat(),
+            amountPercentGapPx = dpToPx(6).toFloat()
+        )
+        val pctMinWidth = ceil(maxPctW).toInt()
+
         items.forEachIndexed { index, item ->
+            val (nameText, amountText, pctText) = prepared[index]
+            val dot = View(requireContext()).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(item.color)
+                }
+                layoutParams = LinearLayout.LayoutParams(dpToPx(8), dpToPx(8)).apply {
+                    marginEnd = dpToPx(8)
+                }
+            }
+
             val row = LinearLayout(requireContext()).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dpToPx(6), dpToPx(4), dpToPx(6), dpToPx(4))
+                setPadding(dpToPx(6), dpToPx(5), dpToPx(6), dpToPx(5))
                 background = GradientDrawable().apply {
                     cornerRadius = dpToPx(8).toFloat()
                     setColor(Color.TRANSPARENT)
@@ -1191,47 +1424,99 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { if (index > 0) topMargin = dpToPx(2) }
-            }
-
-            val dot = View(requireContext()).apply {
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(item.color)
-                }
-                layoutParams = LinearLayout.LayoutParams(dpToPx(10), dpToPx(10)).apply {
-                    marginEnd = dpToPx(8)
+                ).apply {
+                    if (index > 0) topMargin = dpToPx(if (stacked) 4 else 2)
                 }
             }
 
-            val name = TextView(requireContext()).apply {
-                text = label(item.name)
-                textSize = 13f
-                setTextColor(Palette.INK)
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            if (stacked) {
+                row.orientation = LinearLayout.VERTICAL
+                val topLine = LinearLayout(requireContext()).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val name = TextView(requireContext()).apply {
+                    text = nameText
+                    textSize = 13f
+                    setTextColor(Palette.INK)
+                    maxLines = 2
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    setLineSpacing(0f, 1.05f)
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                topLine.addView(dot)
+                topLine.addView(name)
+
+                val bottomLine = LinearLayout(requireContext()).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        marginStart = dpToPx(16)
+                        topMargin = dpToPx(2)
+                    }
+                }
+                val amount = TextView(requireContext()).apply {
+                    text = amountText
+                    textSize = 12.5f
+                    setTextColor(Palette.INK)
+                    typeface = mediumTf
+                    isSingleLine = true
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                        .apply { marginEnd = dpToPx(6) }
+                }
+                val percent = TextView(requireContext()).apply {
+                    text = pctText
+                    textSize = 11.5f
+                    setTextColor(Palette.INK_3)
+                    isSingleLine = true
+                    gravity = Gravity.END
+                }
+                bottomLine.addView(amount)
+                bottomLine.addView(percent)
+
+                row.addView(topLine)
+                row.addView(bottomLine)
+            } else {
+                row.orientation = LinearLayout.HORIZONTAL
+                row.gravity = Gravity.CENTER_VERTICAL
+                val name = TextView(requireContext()).apply {
+                    text = nameText
+                    textSize = 13f
+                    setTextColor(Palette.INK)
+                    isSingleLine = true
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                        .apply { marginEnd = dpToPx(8) }
+                }
+                val amount = TextView(requireContext()).apply {
+                    text = amountText
+                    textSize = 13f
+                    setTextColor(Palette.INK)
+                    typeface = mediumTf
+                    isSingleLine = true
+                }
+                val percent = TextView(requireContext()).apply {
+                    text = pctText
+                    textSize = 11.5f
+                    setTextColor(Palette.INK_3)
+                    isSingleLine = true
+                    minWidth = pctMinWidth
+                    gravity = Gravity.END
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { marginStart = dpToPx(6) }
+                }
+                row.addView(dot)
+                row.addView(name)
+                row.addView(amount)
+                row.addView(percent)
             }
 
-            val amount = TextView(requireContext()).apply {
-                text = "${item.currency}${String.format("%.2f", item.amountYuan)}"
-                textSize = 13f
-                setTextColor(Palette.INK)
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            }
-
-            val percent = TextView(requireContext()).apply {
-                text = "${(item.percent * 100).roundToInt()}%"
-                textSize = 12f
-                setTextColor(Palette.INK_3)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { marginStart = dpToPx(6) }
-            }
-
-            row.addView(dot)
-            row.addView(name)
-            row.addView(amount)
-            row.addView(percent)
             outRows?.add(row)
             container.addView(row)
         }
@@ -1474,13 +1759,13 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
         b.tvCardFilterSummary.text = when {
             selected.isEmpty() -> getString(R.string.stats_cards_none)
             cards.isNotEmpty() && selected.size == cards.size -> getString(R.string.stats_cards_all, cards.size)
-            activeCards.size == 1 -> cardChartLabel(activeCards.single().name, activeCards.single().lastFour)
+            activeCards.size == 1 -> activeCards.single().name
             else -> getString(R.string.stats_cards_selected, selected.size, cards.size)
         }
 
         val dots = b.cardFilterDots
         dots.removeAllViews()
-        val shown = activeCards.take(4)
+        val shown = activeCards.take(3)
         dots.visibility = if (shown.isEmpty()) View.GONE else View.VISIBLE
         shown.forEachIndexed { idx, card ->
             dots.addView(View(requireContext()).apply {
@@ -1488,9 +1773,9 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
                     shape = GradientDrawable.OVAL
                     setColor(colors[card.id] ?: Palette.ACCENT)
                 }
-            }, LinearLayout.LayoutParams(dpToPx(8), dpToPx(8)).apply {
-                if (idx > 0) marginStart = dpToPx(4)
-                if (idx == shown.lastIndex) marginEnd = dpToPx(8)
+            }, LinearLayout.LayoutParams(dpToPx(7), dpToPx(7)).apply {
+                if (idx > 0) marginStart = dpToPx(3)
+                if (idx == shown.lastIndex) marginEnd = dpToPx(6)
             })
         }
     }
@@ -1620,13 +1905,14 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
         }
         counterText.text = "${selected.size}/${cards.size}"
 
+        val popupWidth = maxOf(anchor.width, minOf(dpToPx(260), resources.displayMetrics.widthPixels - dpToPx(40)))
         val maxListHeight = (resources.displayMetrics.heightPixels * 0.45f).toInt()
         val scroll = ScrollView(ctx).apply {
             isVerticalScrollBarEnabled = true
             addView(listLayout)
         }
         listLayout.measure(
-            View.MeasureSpec.makeMeasureSpec(anchor.width - dpToPx(24), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(popupWidth - dpToPx(24), View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
         )
         val scrollHeight = minOf(listLayout.measuredHeight, maxListHeight)
@@ -1634,7 +1920,7 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
 
         val popup = PopupWindow(
             container,
-            anchor.width,
+            popupWidth,
             ViewGroup.LayoutParams.WRAP_CONTENT,
             true
         ).apply {
@@ -1642,14 +1928,14 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
             elevation = dpToPx(8).toFloat()
             isOutsideTouchable = true
             setOnDismissListener {
-                _binding?.iconCardFilterChevron?.text = "\uF078"
+                animateChevron(_binding?.iconCardFilterChevron, open = false)
                 if (cardFilterPopup === this) cardFilterPopup = null
             }
         }
         cardFilterPopup = popup
-        binding.iconCardFilterChevron.text = "\uF077"
+        animateChevron(binding.iconCardFilterChevron, open = true)
         container.keepTouchFeedback()
-        popup.showAsDropDown(anchor, 0, dpToPx(6))
+        popup.showAsDropDown(anchor, anchor.width - popupWidth, dpToPx(6))
     }
 
     private fun bindCardProportionSummary(items: List<CategorySpending>) {
@@ -1741,14 +2027,17 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
     }
 
     private fun dpToPx(dp: Int): Int = (dp * resources.displayMetrics.density).toInt()
+    private fun spToPx(sp: Float): Float =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, resources.displayMetrics)
 
     override fun onDestroyView() {
         cardFilterPopup?.dismiss()
         cardFilterPopup = null
-        lastCurrencies = emptyList()
-        lastCurrencyBarIsHeader = null
-        lastObservedPeriod = null
-        lastDateBarIsCustom = null
+        periodPopup?.dismiss()
+        periodPopup = null
+        currencyPopup?.dismiss()
+        currencyPopup = null
+        lastRangeText = null
         super.onDestroyView()
         _binding = null
     }

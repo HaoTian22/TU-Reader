@@ -7,6 +7,7 @@ import com.example.nfctransit.model.TransitDirection
 import com.example.nfctransit.model.UiCard
 import com.example.nfctransit.model.UiTransaction
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -222,6 +223,49 @@ class OverviewStatsTest {
         assertEquals(1, lines.size)
         assertEquals(listOf("c1", "c2"), lines[0].cardBreakdown.map { it.cardId })
         assertEquals(listOf(1, 2), lines[0].cardBreakdown.map { it.count })
+    }
+
+    @Test
+    fun donutLayoutHelpersHandleStackingWrappingAndSmallPercents() {
+        assertFalse(shouldStackDonutChartVertically(0))
+        assertFalse(shouldStackDonutChartVertically(5))
+        assertTrue(shouldStackDonutChartVertically(6))
+
+        assertFalse(
+            shouldWrapDonutLegendRows(
+                rowWidthsPx = listOf(Triple(60f, 50f, 24f), Triple(70f, 40f, 24f)),
+                availableTextWidthPx = 160f,
+                minNameValueGapPx = 10f,
+                amountPercentGapPx = 6f
+            )
+        )
+        assertTrue(
+            shouldWrapDonutLegendRows(
+                rowWidthsPx = listOf(Triple(60f, 50f, 24f), Triple(80f, 55f, 24f)),
+                availableTextWidthPx = 160f,
+                minNameValueGapPx = 10f,
+                amountPercentGapPx = 6f
+            )
+        )
+
+        assertEquals("0%", formatSharePercent(0f))
+        assertEquals("0%", formatSharePercent(-0.1f))
+        assertEquals("<1%", formatSharePercent(0.002f))
+        assertEquals("1%", formatSharePercent(0.008f))
+        assertEquals("42%", formatSharePercent(0.42f))
+    }
+
+    @Test
+    fun donutSegmentIndexForAngleResolvesTinySlicesAndWraparound() {
+        assertEquals(-1, donutSegmentIndexForAngle(emptyList(), 0.0))
+
+        val percents = listOf(0.8f, 0.19f, 0.01f)
+        assertEquals(0, donutSegmentIndexForAngle(percents, 0.0))
+        assertEquals(0, donutSegmentIndexForAngle(percents, 287.9))
+        assertEquals(1, donutSegmentIndexForAngle(percents, 288.01))
+        assertEquals(2, donutSegmentIndexForAngle(percents, 356.5))
+        assertEquals(2, donutSegmentIndexForAngle(percents, -1.0)) // wraps to 359°
+        assertEquals(0, donutSegmentIndexForAngle(percents, 360.0)) // wraps to 0°
     }
 
     private fun card(id: String, name: String, lastFour: String, startColor: Long) = UiCard(

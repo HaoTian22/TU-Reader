@@ -1162,6 +1162,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return allTimeSpan(txns).takeIf { it.first.isNotEmpty() && it.second.isNotEmpty() }
     }
 
+    /** 当前统计视图正在展示的起止日期（用于点击日期直接预填自定义范围弹窗） */
+    fun currentDisplayedDateRange(): Pair<String, String> =
+        if (currentPeriod == StatsPeriods.ALL) selectedCardDateBounds() ?: ("" to "")
+        else periodWindow(currentPeriod, currentOffset)
+
     /** 上一期/下一期（delta=±1），仅本周/本月/本年有意义 */
     fun shiftPeriod(delta: Int) {
         if (currentPeriod == StatsPeriods.CUSTOM || currentPeriod == StatsPeriods.ALL) return

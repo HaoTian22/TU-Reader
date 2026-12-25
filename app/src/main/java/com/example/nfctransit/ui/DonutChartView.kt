@@ -8,24 +8,26 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.TextPaint
 import android.text.TextUtils
-import android.util.TypedValue
 import android.util.AttributeSet
+import android.util.TypedValue
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import androidx.core.graphics.ColorUtils
+import com.example.nfctransit.R
 import com.example.nfctransit.model.CategorySpending
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.sin
-import com.example.nfctransit.R
 
 /**
  * 环形饼图（空心圆）：按分类画圆弧，中心显示总开销。
- * 传入 details 时可点选扇区（与自定义图表 AxisChartView 的选中样式一致）：选中扇区保持原色、其余淡化，
- * 扇区中点旁浮出深色气泡显示名称与数值；再点同一扇区或点圆心取消。
- * 视图宽于圆环时（宽度 match_parent），气泡可伸到圆环两侧而不被裁切。
+ * 支持轻点与滑动（scrub）选择扇区：选中扇区加粗高亮置顶、其余淡化，
+ * 可通过 details 弹出气泡，也可通过 onSelect 同步外部图例/明细面板。
  */
 class DonutChartView @JvmOverloads constructor(
     context: Context,
@@ -34,7 +36,7 @@ class DonutChartView @JvmOverloads constructor(
 
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = dpToPx(24)
+        strokeCap = Paint.Cap.BUTT
     }
     private val labelBaseSize = 45f
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -52,16 +54,27 @@ class DonutChartView @JvmOverloads constructor(
     }
 
     private val bubblePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.INK }
+    private val bubbleBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dpToPx(1)
+    }
     private val bubbleTitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xB3FFFFFF.toInt()
         textSize = sp(10f)
     }
-    private val bubbleValuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val bubbleValuePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFFFFFFF.toInt()
         textSize = sp(12f)
         typeface = Typeface.DEFAULT_BOLD
     }
     private val bubbleRect = RectF()
+    private val arcRect = RectF()
+
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private var downX = 0f
+    private var downY = 0f
+    private var startedOnRing = false
+    private var scrubbing = false
 
     private var segments: List<CategorySpending> = emptyList()
     private var totalText = "¥0.00"
@@ -72,8 +85,8 @@ class DonutChartView @JvmOverloads constructor(
 
     /**
      * centerLabel 为中心小标题，null = 默认"总开销"；
-     * details 与 segments 一一对应（名称, 数值文字），非 null 时可点选扇区并显示气泡；
-     * onSelect 在用户点选扇区变化时回调（-1 表示取消选中）。
+     * details 与 segments 一一对应（名称, 数值文字），非 null 时在选中扇区旁显示气泡；
+     * onSelect 在用户点选/滑动扇区变化时回调（-1 表示取消选中）。
      */
     fun setSegments(
         segments: List<CategorySpending>,
@@ -100,37 +113,59 @@ class DonutChartView @JvmOverloads constructor(
         }
     }
 
+    private fun ringStroke(size: Float): Float = (size * 0.155f).coerceIn(dpToPx(16), dpToPx(24))
+
+    private fun ringRadius(size: Float, strokeW: Float): Float = size / 2f - strokeW / 2f - dpToPx(5)
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
 
         val size = min(width, height).toFloat()
-        val radius = size / 2f - ringPaint.strokeWidth / 2f - dpToPx(4)
+        val strokeW = ringStroke(size)
+        val radius = ringRadius(size, strokeW)
         val centerX = width / 2f
         val centerY = height / 2f
-        val rect = RectF(
+        arcRect.set(
             centerX - radius, centerY - radius,
             centerX + radius, centerY + radius
         )
 
         if (segments.isNotEmpty()) {
-            val gapDegrees = 2f
-            var start = -90f   // 从 12 点方向起画
-            for (seg in segments) {
+            val gapDegrees = if (segments.size <= 1) 0f else 2f
+            var start = -90f // 从 12 点方向起画
+            var selectedStart = 0f
+            var selectedSweep = 0f
+            for (i in segments.indices) {
+                val seg = segments[i]
                 val sweep = seg.percent * 360f
-                val drawSweep = (sweep - gapDegrees).coerceAtLeast(0.5f)
-                ringPaint.color = if (selected < 0 || segments[selected] === seg) seg.color
+                val effectiveGap = minOf(gapDegrees, sweep * 0.35f)
+                val drawSweep = (sweep - effectiveGap).coerceAtLeast(1f)
+                val drawStart = start + effectiveGap / 2f
+                if (i == selected) {
+                    selectedStart = drawStart
+                    selectedSweep = drawSweep
+                } else {
+                    ringPaint.strokeWidth = strokeW
+                    ringPaint.color = if (selected < 0) seg.color
                     else ColorUtils.blendARGB(Palette.SURFACE, seg.color, 0.35f)
-                canvas.drawArc(rect, start + gapDegrees / 2f, drawSweep, false, ringPaint)
+                    canvas.drawArc(arcRect, drawStart, drawSweep, false, ringPaint)
+                }
                 start += sweep
+            }
+            if (selected in segments.indices) {
+                ringPaint.strokeWidth = strokeW + dpToPx(2.5f)
+                ringPaint.color = segments[selected].color
+                canvas.drawArc(arcRect, selectedStart, selectedSweep, false, ringPaint)
             }
         }
 
-        // 中心：总开销金额 + 标签。统一缩放适配视图（不裁切），整体再缩 0.8×0.8；
-        // 金额按字形实际边界贴紧标签，避免数字行顶部留白造成两行间距过大
-        val contentScale = 0.64f
-        val maxTextW = (size - dpToPx(4)) * contentScale
-        val maxBlockH = (size - dpToPx(8)) * contentScale
-        val gap = dpToPx(8)
+        // 中心：总开销金额 + 标签。按圆环内径缩放，避免长金额贴近或压到圆环
+        labelPaint.color = Palette.INK_3
+        amountPaint.color = Palette.INK
+        val innerDiameter = (radius - strokeW / 2f) * 2f
+        val maxTextW = (innerDiameter * 0.84f).coerceAtLeast(dpToPx(24))
+        val maxBlockH = (innerDiameter * 0.72f).coerceAtLeast(dpToPx(24))
+        val gap = dpToPx(6)
         amountPaint.textSize = amountBaseSize
         labelPaint.textSize = labelBaseSize
         val labelFm = labelPaint.fontMetrics
@@ -146,7 +181,7 @@ class DonutChartView @JvmOverloads constructor(
         val baseBlockH = labelLineH + gap + baseGlyphH
         if (baseBlockH > maxBlockH) scale = min(scale, maxBlockH / baseBlockH)
 
-        amountPaint.textSize = amountBaseSize * scale * 0.7f
+        amountPaint.textSize = amountBaseSize * scale * 0.78f
         labelPaint.textSize = labelBaseSize * scale
         val lFm = labelPaint.fontMetrics
         val lH = lFm.bottom - lFm.top
@@ -154,69 +189,136 @@ class DonutChartView @JvmOverloads constructor(
         val aTop = aBounds.top.toFloat()
         val aH = aBounds.height().toFloat()
         val blockH = lH + gap + aH
-        // 整体略微上移，视觉上更贴近圆环中心
-        val blockTop = centerY - blockH / 2f - dpToPx(4)
+        val blockTop = centerY - blockH / 2f - dpToPx(2)
         val labelBaseline = blockTop - lFm.top
-        // 金额字形顶部贴到标签基线，去掉标签 descender 与数字行顶部留白，两行间距尽量小
         val amountBaseline = labelBaseline + gap - aTop
         canvas.drawText(totalLabel, centerX, labelBaseline, labelPaint)
         canvas.drawText(totalText, centerX, amountBaseline, amountPaint)
 
-        details?.getOrNull(selected)?.let { (title, value) -> drawBubble(canvas, title, value, centerX, centerY, radius) }
+        details?.getOrNull(selected)?.let { (title, value) ->
+            drawBubble(canvas, title, value, centerX, centerY, radius, strokeW)
+        }
     }
 
     /** 选中气泡：锚在扇区弧线中点，上半环放在锚点上方、下半环放在下方，左右不超出视图 */
-    private fun drawBubble(canvas: Canvas, title: String, value: String, cx: Float, cy: Float, radius: Float) {
+    private fun drawBubble(
+        canvas: Canvas,
+        title: String,
+        value: String,
+        cx: Float,
+        cy: Float,
+        radius: Float,
+        strokeW: Float
+    ) {
         val startFraction = segments.take(selected).sumOf { it.percent.toDouble() }
         val mid = Math.toRadians((startFraction + segments[selected].percent / 2.0) * 360.0 - 90.0)
         val ax = cx + (radius * cos(mid)).toFloat()
         val ay = cy + (radius * sin(mid)).toFloat()
 
         val padH = dpToPx(8)
-        val maxW = width - padH * 2
+        val maxW = (width - padH * 2).coerceAtLeast(0f)
         val name = TextUtils.ellipsize(title, bubbleTitlePaint, maxW, TextUtils.TruncateAt.END).toString()
-        val w = (maxOf(bubbleTitlePaint.measureText(name), bubbleValuePaint.measureText(value)) + padH * 2).coerceAtMost(width.toFloat())
+        val valText = TextUtils.ellipsize(value, bubbleValuePaint, maxW, TextUtils.TruncateAt.END).toString()
+        val w = (maxOf(bubbleTitlePaint.measureText(name), bubbleValuePaint.measureText(valText)) + padH * 2)
+            .coerceAtMost(width.toFloat())
         val h = dpToPx(38)
-        val offset = ringPaint.strokeWidth / 2f + dpToPx(4)
+        val offset = strokeW / 2f + dpToPx(5)
         val top = (if (ay <= cy) ay - offset - h else ay + offset).coerceIn(0f, (height - h).coerceAtLeast(0f))
         val left = (ax - w / 2f).coerceIn(0f, (width - w).coerceAtLeast(0f))
         bubbleRect.set(left, top, left + w, top + h)
-        canvas.drawRoundRect(bubbleRect, dpToPx(6), dpToPx(6), bubblePaint)
+
+        bubblePaint.color = if (Palette.isDark) Palette.NIGHT_2 else Palette.INK
+        val corner = dpToPx(8)
+        canvas.drawRoundRect(bubbleRect, corner, corner, bubblePaint)
+        if (Palette.isDark) {
+            bubbleBorderPaint.color = Palette.LINE
+            canvas.drawRoundRect(bubbleRect, corner, corner, bubbleBorderPaint)
+        }
         canvas.drawText(name, left + padH, top + dpToPx(15), bubbleTitlePaint)
-        canvas.drawText(value, left + padH, top + dpToPx(31), bubbleValuePaint)
+        canvas.drawText(valText, left + padH, top + dpToPx(31), bubbleValuePaint)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if ((details == null && onSegmentSelected == null) || segments.isEmpty()) return false
-        if (event.actionMasked == MotionEvent.ACTION_UP) {
-            val index = segmentAt(event.x, event.y)
-            val next = if (index == selected) -1 else index
-            if (next != selected) {
-                selected = next
-                invalidate()
-                onSegmentSelected?.invoke(next)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = event.x
+                downY = event.y
+                startedOnRing = isOnRing(event.x, event.y)
+                scrubbing = false
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!scrubbing) {
+                    val dx = abs(event.x - downX)
+                    val dy = abs(event.y - downY)
+                    if (hypot(dx, dy) > touchSlop) {
+                        if (dx > dy * 0.7f || (selected >= 0 && startedOnRing)) {
+                            scrubbing = true
+                            parent?.requestDisallowInterceptTouchEvent(true)
+                        } else {
+                            return false
+                        }
+                    }
+                }
+                if (scrubbing) {
+                    val idx = segmentAtAngle(event.x, event.y)
+                    if (idx >= 0 && idx != selected) {
+                        selected = idx
+                        invalidate()
+                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        onSegmentSelected?.invoke(idx)
+                    }
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                if (!scrubbing) {
+                    val index = segmentAt(event.x, event.y)
+                    val next = if (index == selected) -1 else index
+                    if (next != selected) {
+                        selected = next
+                        invalidate()
+                        onSegmentSelected?.invoke(next)
+                    }
+                }
+                scrubbing = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                scrubbing = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+                return true
             }
         }
         return true
     }
 
-    /** 触点所在扇区：圆环内外各放宽一些便于点中；圆心或环外返回 -1 */
-    private fun segmentAt(x: Float, y: Float): Int {
+    private fun isOnRing(x: Float, y: Float): Boolean {
         val size = min(width, height).toFloat()
-        val radius = size / 2f - ringPaint.strokeWidth / 2f - dpToPx(4)
+        val strokeW = ringStroke(size)
+        val radius = ringRadius(size, strokeW)
         val dist = hypot(x - width / 2f, y - height / 2f)
-        if (dist < radius - ringPaint.strokeWidth || dist > radius + ringPaint.strokeWidth) return -1
-        // 从 12 点方向顺时针的角度（0..360）
-        val angle = (Math.toDegrees(atan2((y - height / 2f).toDouble(), (x - width / 2f).toDouble())) + 90 + 360) % 360
-        var start = 0.0
-        segments.forEachIndexed { i, seg ->
-            start += seg.percent * 360.0
-            if (angle < start) return i
-        }
-        return segments.lastIndex
+        val minDist = (radius - strokeW).coerceAtLeast(dpToPx(10))
+        return dist in minDist..(radius + strokeW)
     }
 
+    /** 仅按角度命中扇区（允许滑动时手指偏离窄圆环，便于精确选中极小扇区） */
+    private fun segmentAtAngle(x: Float, y: Float): Int {
+        val dx = x - width / 2f
+        val dy = y - height / 2f
+        if (hypot(dx, dy) < dpToPx(10)) return -1
+        val angle = (Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())) + 90.0 + 360.0) % 360.0
+        return donutSegmentIndexForAngle(segments.map { it.percent }, angle)
+    }
+
+    /** 触点所在扇区：圆环内外各放宽一些便于点中；圆心或环外返回 -1 */
+    private fun segmentAt(x: Float, y: Float): Int =
+        if (!isOnRing(x, y)) -1 else segmentAtAngle(x, y)
+
     private fun dpToPx(dp: Int): Float = dp * resources.displayMetrics.density
+    private fun dpToPx(dp: Float): Float = dp * resources.displayMetrics.density
     private fun sp(v: Float): Float =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics)
 }

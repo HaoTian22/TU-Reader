@@ -11,16 +11,16 @@
             android:layout_width="match_parent"
             android:layout_height="@dimen/status_bar_spacer_height" />
 
-        <!-- Nav Header (常驻置顶) -->
+        <!-- Row 1: Nav Header (常驻置顶) —— 标题 + 币种下拉 + 卡片筛选/单卡徽标 -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingStart="11dp"
-            android:paddingEnd="20dp"
             android:paddingTop="@dimen/nav_header_padding_top"
-            android:paddingBottom="16dp"
-            android:gravity="center_vertical">
+            android:paddingEnd="20dp"
+            android:paddingBottom="10dp">
 
             <TextView
                 android:id="@+id/btnBack"
@@ -42,229 +42,249 @@
                 android:textSize="22sp"
                 android:textStyle="bold" />
 
-            <!-- 总览模式多币种切换（位于标题栏右侧，代替单卡徽标） -->
-            <com.example.nfctransit.ui.SlidingTabBar
-                android:id="@+id/headerCurrencyBar"
+            <!-- 多币种下拉胶囊（仅存在多种币种时显示） -->
+            <LinearLayout
+                android:id="@+id/currencyDropdown"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:visibility="gone" />
+                android:layout_height="32dp"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_nav_circle"
+                android:clickable="true"
+                android:contentDescription="@string/stats_currency_label"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="10dp"
+                android:paddingEnd="9dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/tvCurrencyLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="sans-serif-medium"
+                    android:singleLine="true"
+                    android:textColor="@color/ink"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/iconCurrencyChevron"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:importantForAccessibility="no"
+                    android:text="&#xF078;"
+                    android:textColor="@color/ink_3"
+                    android:textSize="10sp" />
+            </LinearLayout>
+
+            <!-- 总览模式：紧凑卡片筛选下拉胶囊 -->
+            <LinearLayout
+                android:id="@+id/cardFilterDropdown"
+                android:layout_width="wrap_content"
+                android:layout_height="32dp"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_nav_circle"
+                android:clickable="true"
+                android:contentDescription="@string/stats_cards_filter_cd"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:id="@+id/cardFilterDots"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal" />
+
+                <TextView
+                    android:id="@+id/tvCardFilterSummary"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:fontFamily="sans-serif-medium"
+                    android:maxWidth="112dp"
+                    android:singleLine="true"
+                    android:textColor="@color/ink"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:id="@+id/iconCardFilterChevron"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="5dp"
+                    android:importantForAccessibility="no"
+                    android:text="&#xF078;"
+                    android:textColor="@color/ink_3"
+                    android:textSize="10sp" />
+            </LinearLayout>
 
             <LinearLayout
                 android:id="@+id/cardBadge"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
                 android:background="@drawable/bg_card_badge"
                 android:paddingStart="10dp"
-                android:paddingEnd="10dp"
                 android:paddingTop="4dp"
+                android:paddingEnd="10dp"
                 android:paddingBottom="4dp">
 
                 <TextView
                     android:id="@+id/tvCardBadge"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    tools:text="深圳通  3821"
+                    android:ellipsize="end"
+                    android:maxWidth="140dp"
+                    android:maxLines="1"
                     android:textColor="@color/accent"
                     android:textSize="12sp"
                     android:textStyle="bold"
-                    android:maxWidth="140dp"
-                    android:maxLines="1"
-                    android:ellipsize="end" />
+                    tools:text="深圳通  3821" />
             </LinearLayout>
         </LinearLayout>
 
-        <!-- 总览模式：卡片筛选下拉框（多选 + 全选/反选/清空） -->
+        <!-- Row 2: 统一时间栏（常驻置顶） —— [周期▾] + [ <  日期范围(点击自定义)  ↻  > ] -->
         <LinearLayout
-            android:id="@+id/cardFilterDropdown"
-            android:layout_width="match_parent"
-            android:layout_height="40dp"
-            android:layout_marginStart="20dp"
-            android:layout_marginEnd="20dp"
-            android:layout_marginBottom="10dp"
-            android:background="@drawable/bg_nav_circle"
-            android:clickable="true"
-            android:contentDescription="@string/stats_cards_filter_cd"
-            android:focusable="true"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingStart="14dp"
-            android:paddingEnd="14dp"
-            android:visibility="gone">
-
-            <LinearLayout
-                android:id="@+id/cardFilterDots"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal" />
-
-            <TextView
-                android:id="@+id/tvCardFilterSummary"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="8dp"
-                android:layout_weight="1"
-                android:ellipsize="end"
-                android:fontFamily="sans-serif-medium"
-                android:singleLine="true"
-                android:textColor="@color/ink"
-                android:textSize="14sp" />
-
-            <TextView
-                android:id="@+id/iconCardFilterChevron"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:importantForAccessibility="no"
-                android:text="&#xF078;"
-                android:textColor="@color/ink_3"
-                android:textSize="12sp" />
-        </LinearLayout>
-
-        <!-- 周期切换（固定在顶部，不随内容滚动）：带滑动高亮指示器的统一分段胶囊滑轨 -->
-        <com.example.nfctransit.ui.SlidingTabBar
-            android:id="@+id/periodTabBar"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="20dp"
-            android:layout_marginTop="4dp"
-            android:layout_marginEnd="20dp"
-            android:layout_marginBottom="10dp" />
-
-        <!-- 单卡多币种卡的统计币种切换（澳门通/八达通 + TU）：左标签 + 右紧凑滑动胶囊 -->
-        <LinearLayout
-            android:id="@+id/currencyRow"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="@color/paper"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingStart="24dp"
-            android:paddingEnd="20dp"
-            android:paddingBottom="10dp"
-            android:visibility="gone">
-
-            <TextView
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="@string/stats_currency_label"
-                android:textColor="@color/ink_3"
-                android:textSize="13sp" />
-
-            <com.example.nfctransit.ui.SlidingTabBar
-                android:id="@+id/rowCurrencyBar"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content" />
-        </LinearLayout>
-
-        <!-- 统一日期栏（固定在顶部，作用于下方全部统计）：周/月/年含前后翻页与回到当前，全部仅显示跨度，自定义显示可点选日期范围胶囊 -->
-        <LinearLayout
-            android:id="@+id/periodNavRow"
+            android:id="@+id/dateControlRow"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
-            android:minHeight="48dp"
             android:orientation="horizontal"
             android:paddingStart="20dp"
             android:paddingEnd="20dp"
-            android:paddingBottom="12dp">
-
-            <TextView
-                android:id="@+id/btnPrevPeriod"
-                style="@style/StatsNavButton"
-                android:contentDescription="@string/stats_prev_cd"
-                android:text="&#xF053;" />
+            android:paddingBottom="10dp">
 
             <LinearLayout
-                android:id="@+id/periodCenterContainer"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:gravity="center"
-                android:minHeight="36dp"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/tvPeriodRange"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="sans-serif-medium"
-                    android:textColor="@color/ink"
-                    android:textSize="14sp" />
-
-                <!-- 回到当前周期（非当前期时显示） -->
-                <TextView
-                    android:id="@+id/btnBackCurrent"
-                    android:layout_width="wrap_content"
-                    android:layout_height="26dp"
-                    android:layout_marginStart="8dp"
-                    android:background="@drawable/bg_nav_circle"
-                    android:clickable="true"
-                    android:contentDescription="@string/stats_current_cd"
-                    android:focusable="true"
-                    android:gravity="center"
-                    android:paddingStart="10dp"
-                    android:paddingEnd="10dp"
-                    android:text="@string/stats_now"
-                    android:textColor="@color/accent"
-                    android:textSize="11sp"
-                    android:visibility="gone" />
-            </LinearLayout>
-
-            <TextView
-                android:id="@+id/btnNextPeriod"
-                style="@style/StatsNavButton"
-                android:contentDescription="@string/stats_next_cd"
-                android:text="&#xF054;" />
-
-            <!-- 自定义日期范围胶囊（仅自定义周期可见） -->
-            <LinearLayout
-                android:id="@+id/customRangePill"
-                android:layout_width="match_parent"
-                android:layout_height="36dp"
-                android:background="@drawable/bg_nav_circle"
+                android:id="@+id/periodDropdown"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:background="@drawable/bg_card_badge"
                 android:clickable="true"
                 android:focusable="true"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
-                android:paddingStart="14dp"
-                android:paddingEnd="14dp"
-                android:visibility="gone">
+                android:paddingStart="12dp"
+                android:paddingEnd="10dp">
 
                 <TextView
-                    android:id="@+id/iconCustomCalendar"
+                    android:id="@+id/tvPeriodLabel"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="&#xF073;"
-                    android:textColor="@color/accent"
-                    android:textSize="13sp" />
-
-                <TextView
-                    android:id="@+id/tvCustomRange"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
-                    android:layout_marginEnd="8dp"
-                    android:layout_weight="1"
-                    android:ellipsize="end"
                     android:fontFamily="sans-serif-medium"
-                    android:gravity="center"
                     android:singleLine="true"
-                    android:text="@string/date_range_pick"
-                    android:textColor="@color/ink"
-                    android:textSize="14sp" />
+                    android:textColor="@color/accent"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
 
                 <TextView
-                    android:id="@+id/iconCustomEdit"
+                    android:id="@+id/iconPeriodChevron"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:layout_marginStart="5dp"
+                    android:importantForAccessibility="no"
+                    android:text="&#xF078;"
+                    android:textColor="@color/accent"
+                    android:textSize="10sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/dateRangeCapsule"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_nav_circle"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="4dp"
+                android:paddingEnd="4dp">
+
+                <TextView
+                    android:id="@+id/btnPrevPeriod"
+                    android:layout_width="30dp"
+                    android:layout_height="30dp"
+                    android:clickable="true"
+                    android:contentDescription="@string/stats_prev_cd"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="&#xF053;"
+                    android:textColor="@color/accent"
+                    android:textSize="11sp" />
+
+                <LinearLayout
+                    android:id="@+id/dateRangeClickArea"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:clickable="true"
                     android:contentDescription="@string/stats_custom_edit_cd"
-                    android:text="&#xF044;"
-                    android:textColor="@color/ink_3"
-                    android:textSize="13sp" />
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:orientation="horizontal"
+                    android:paddingStart="6dp"
+                    android:paddingEnd="6dp">
+
+                    <TextView
+                        android:id="@+id/tvPeriodRange"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:fontFamily="sans-serif-medium"
+                        android:singleLine="true"
+                        android:textColor="@color/ink"
+                        android:textSize="13sp" />
+
+                    <TextView
+                        android:id="@+id/iconDateEdit"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="5dp"
+                        android:importantForAccessibility="no"
+                        android:text="&#xF044;"
+                        android:textColor="@color/ink_3"
+                        android:textSize="11sp"
+                        android:visibility="gone" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/btnBackCurrent"
+                    android:layout_width="28dp"
+                    android:layout_height="28dp"
+                    android:clickable="true"
+                    android:contentDescription="@string/stats_current_cd"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="&#xF2EA;"
+                    android:textColor="@color/accent"
+                    android:textSize="11sp"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/btnNextPeriod"
+                    android:layout_width="30dp"
+                    android:layout_height="30dp"
+                    android:clickable="true"
+                    android:contentDescription="@string/stats_next_cd"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="&#xF054;"
+                    android:textColor="@color/accent"
+                    android:textSize="11sp" />
             </LinearLayout>
         </LinearLayout>
+
+        <!-- 滚动时显现的细分隔线 -->
+        <View
+            android:id="@+id/headerDivider"
+            android:layout_width="match_parent"
+            android:layout_height="1px"
+            android:alpha="0"
+            android:background="@color/line" />
 
         <!-- Scrollable content -->
         <ScrollView
