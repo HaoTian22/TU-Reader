@@ -109,13 +109,14 @@
     <string name="period_week">Week</string>
     <string name="period_month">Month</string>
     <string name="period_year">Year</string>
+    <string name="period_all">All</string>
     <string name="period_custom">Custom</string>
+    <string name="stats_all_time">All time</string>
+    <string name="stats_custom_edit_cd">Edit date range</string>
     <string name="stats_prev_cd">Previous period</string>
     <string name="stats_next_cd">Next period</string>
     <string name="stats_now">Now</string>
     <string name="stats_current_cd">Back to current period</string>
-    <string name="stats_range_to">to</string>
-    <string name="stats_tap_pick_date">Tap to choose dates</string>
     <string name="stats_spending_trend">Spending trend</string>
     <string name="stats_by_category">By category</string>
     <string name="stats_by_city">By city</string>
@@ -510,6 +511,19 @@
     <string name="date_range_title">Choose date range</string>
     <string name="date_range_subtitle">Choose the start and end dates for statistics</string>
     <string name="date_range_pick">Choose a date</string>
+    <string name="date_range_prev_year_cd">Previous year</string>
+    <string name="date_range_next_year_cd">Next year</string>
+    <string name="date_range_prev_month_cd">Previous month</string>
+    <string name="date_range_next_month_cd">Next month</string>
+    <string name="date_range_select_year_cd">Select year</string>
+    <string name="date_range_select_month_cd">Select month</string>
+    <string name="date_range_switch_input_cd">Enter dates manually</string>
+    <string name="date_range_switch_calendar_cd">Switch to calendar</string>
+    <string name="date_range_today">Today</string>
+    <string name="date_range_input_hint">YYYY-MM-DD</string>
+    <string name="date_range_err_format">Use YYYY-MM-DD format</string>
+    <string name="date_range_err_order">End date must be on or after start date</string>
+    <string name="date_range_year_label">%d</string>
 
     <!-- Local mapping overrides (code) -->
     <string name="override_delete_title">Delete local mapping</string>

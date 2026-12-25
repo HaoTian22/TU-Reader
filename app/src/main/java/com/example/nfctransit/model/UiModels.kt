@@ -117,7 +117,8 @@ data class DailySpending(
     val date: String = "",         // "yyyy-MM-dd"，用于柱点击弹窗与日期范围显示
     val isMonth: Boolean = false,  // 柱代表整月（年视图 / 长自定义范围）
     val compactLabel: String = dayLabel,  // 稠密视图（整月 30+ 列）用的短标签
-    val currency: String = "¥"     // 统计币种符号（多币种卡按所选币种统计）
+    val currency: String = "¥",    // 统计币种符号（多币种卡按所选币种统计）
+    val popupTitle: String = ""    // 自定义气泡标题（如跨年 "2025年3月" / 年柱 "2025"）；空则按默认规则生成
 )
 
 data class CategorySpending(

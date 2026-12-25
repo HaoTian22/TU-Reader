@@ -63,38 +63,42 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- 周期切换（固定在顶部，不随内容滚动）：等宽胶囊，选中态由代码按主题色填充 -->
+        <!-- 周期切换（固定在顶部，不随内容滚动）：统一分段胶囊滑轨，选中态由代码按主题色填充 -->
         <LinearLayout
+            android:id="@+id/periodSegmentGroup"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:background="@color/paper"
+            android:layout_marginStart="20dp"
+            android:layout_marginTop="4dp"
+            android:layout_marginEnd="20dp"
+            android:layout_marginBottom="10dp"
+            android:background="@drawable/bg_chip_default"
             android:orientation="horizontal"
-            android:paddingStart="20dp"
-            android:paddingTop="4dp"
-            android:paddingEnd="20dp"
-            android:paddingBottom="12dp">
+            android:padding="3dp">
 
             <TextView
                 android:id="@+id/segWeek"
-                style="@style/StatsPeriodChip"
+                style="@style/StatsPeriodSegment"
                 android:text="@string/period_week" />
 
             <TextView
                 android:id="@+id/segMonth"
-                style="@style/StatsPeriodChip"
-                android:layout_marginStart="8dp"
+                style="@style/StatsPeriodSegment"
                 android:text="@string/period_month" />
 
             <TextView
                 android:id="@+id/segYear"
-                style="@style/StatsPeriodChip"
-                android:layout_marginStart="8dp"
+                style="@style/StatsPeriodSegment"
                 android:text="@string/period_year" />
 
             <TextView
+                android:id="@+id/segAll"
+                style="@style/StatsPeriodSegment"
+                android:text="@string/period_all" />
+
+            <TextView
                 android:id="@+id/segCustom"
-                style="@style/StatsPeriodChip"
-                android:layout_marginStart="8dp"
+                style="@style/StatsPeriodSegment"
                 android:text="@string/period_custom" />
         </LinearLayout>
 
@@ -110,12 +114,13 @@
             android:paddingBottom="12dp"
             android:visibility="gone" />
 
-        <!-- 周期导航（固定在顶部，作用于下方全部统计）：上一期 | 日期范围（+ 回到当前） | 下一期；自定义周期下隐藏 -->
+        <!-- 统一日期栏（固定在顶部，作用于下方全部统计）：周/月/年含前后翻页与回到当前，全部仅显示跨度，自定义显示可点选日期范围胶囊 -->
         <LinearLayout
             android:id="@+id/periodNavRow"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
+            android:minHeight="48dp"
             android:orientation="horizontal"
             android:paddingStart="20dp"
             android:paddingEnd="20dp"
@@ -128,10 +133,12 @@
                 android:text="&#xF053;" />
 
             <LinearLayout
+                android:id="@+id/periodCenterContainer"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:gravity="center"
+                android:minHeight="36dp"
                 android:orientation="horizontal">
 
                 <TextView
@@ -166,71 +173,53 @@
                 style="@style/StatsNavButton"
                 android:contentDescription="@string/stats_next_cd"
                 android:text="&#xF054;" />
-        </LinearLayout>
 
-        <!-- 自定义日期范围行（仅自定义周期可见）：起止两个可点选日期 -->
-        <LinearLayout
-            android:id="@+id/customRangeRow"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:gravity="center_vertical"
-            android:paddingStart="20dp"
-            android:paddingEnd="20dp"
-            android:paddingBottom="12dp"
-            android:visibility="gone">
-
-            <TextView
-                android:id="@+id/tvCustomStart"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:background="@drawable/bg_chip_default"
+            <!-- 自定义日期范围胶囊（仅自定义周期可见） -->
+            <LinearLayout
+                android:id="@+id/customRangePill"
+                android:layout_width="match_parent"
+                android:layout_height="36dp"
+                android:background="@drawable/bg_nav_circle"
                 android:clickable="true"
                 android:focusable="true"
-                android:paddingStart="12dp"
-                android:paddingEnd="12dp"
-                android:paddingTop="6dp"
-                android:paddingBottom="6dp"
-                android:text="@string/label_start_date"
-                android:textColor="@color/ink_2"
-                android:textSize="13sp" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
+                android:visibility="gone">
 
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/stats_range_to"
-                android:textColor="@color/ink_3"
-                android:textSize="13sp"
-                android:paddingStart="8dp"
-                android:paddingEnd="8dp" />
+                <TextView
+                    android:id="@+id/iconCustomCalendar"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="&#xF073;"
+                    android:textColor="@color/accent"
+                    android:textSize="13sp" />
 
-            <TextView
-                android:id="@+id/tvCustomEnd"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:background="@drawable/bg_chip_default"
-                android:clickable="true"
-                android:focusable="true"
-                android:paddingStart="12dp"
-                android:paddingEnd="12dp"
-                android:paddingTop="6dp"
-                android:paddingBottom="6dp"
-                android:text="@string/label_end_date"
-                android:textColor="@color/ink_2"
-                android:textSize="13sp" />
+                <TextView
+                    android:id="@+id/tvCustomRange"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:layout_marginEnd="8dp"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:fontFamily="sans-serif-medium"
+                    android:gravity="center"
+                    android:singleLine="true"
+                    android:text="@string/date_range_pick"
+                    android:textColor="@color/ink"
+                    android:textSize="14sp" />
 
-            <Space
-                android:layout_width="0dp"
-                android:layout_height="1dp"
-                android:layout_weight="1" />
-
-            <TextView
-                android:id="@+id/tvCustomRangeHint"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/stats_tap_pick_date"
-                android:textColor="@color/ink_3"
-                android:textSize="11sp" />
+                <TextView
+                    android:id="@+id/iconCustomEdit"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:contentDescription="@string/stats_custom_edit_cd"
+                    android:text="&#xF044;"
+                    android:textColor="@color/ink_3"
+                    android:textSize="13sp" />
+            </LinearLayout>
         </LinearLayout>
 
         <!-- Scrollable content -->

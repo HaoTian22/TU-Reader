@@ -54,4 +54,6 @@ export GRADLE_USER_HOME="D:/Code/Android/.gradle" JAVA_HOME="D:/Code/Android/.gr
 
 主仓库测试目录（`app/src/test/`、`server/tests/`、`tools/tests/`）仅保留不含个人记录或真实卡数据的纯逻辑单测；`app/build.gradle` 在 `app/src/testLocal/java/` 存在时自动纳入 `:app:testDebugUnitTest`，CI 和干净仓库无需此目录。
 
+`app/src/testLocal/` 是独立的本地 Git 仓库，用于追踪真实记录回归测试（使用 `git -C app/src/testLocal status` / `commit` 管理），已被主仓库完全忽略，不会成为子模块或被推送。
+
 > 记忆：build 环境见 `memory/build-env-java-gradle.md`；transit.db 来源/更新见 `memory/transit-db-source.md`、`memory/transit-db-ota-update.md`。

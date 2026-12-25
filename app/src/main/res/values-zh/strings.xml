@@ -105,13 +105,14 @@
     <string name="period_week">本周</string>
     <string name="period_month">本月</string>
     <string name="period_year">本年</string>
+    <string name="period_all">全部</string>
     <string name="period_custom">自定义</string>
+    <string name="stats_all_time">所有时间</string>
+    <string name="stats_custom_edit_cd">修改日期范围</string>
     <string name="stats_prev_cd">上一期</string>
     <string name="stats_next_cd">下一期</string>
     <string name="stats_now">当前</string>
     <string name="stats_current_cd">回到当前周期</string>
-    <string name="stats_range_to">至</string>
-    <string name="stats_tap_pick_date">点击选择日期</string>
     <string name="stats_spending_trend">消费趋势</string>
     <string name="stats_by_category">分类开销</string>
     <string name="stats_by_city">城市开销</string>
@@ -495,6 +496,19 @@
     <string name="date_range_title">选择日期范围</string>
     <string name="date_range_subtitle">选择要查看统计的开始和结束日期</string>
     <string name="date_range_pick">选择日期</string>
+    <string name="date_range_prev_year_cd">上一年</string>
+    <string name="date_range_next_year_cd">下一年</string>
+    <string name="date_range_prev_month_cd">上个月</string>
+    <string name="date_range_next_month_cd">下个月</string>
+    <string name="date_range_select_year_cd">选择年份</string>
+    <string name="date_range_select_month_cd">选择月份</string>
+    <string name="date_range_switch_input_cd">手动输入日期</string>
+    <string name="date_range_switch_calendar_cd">切换到日历</string>
+    <string name="date_range_today">今天</string>
+    <string name="date_range_input_hint">YYYY-MM-DD</string>
+    <string name="date_range_err_format">请按 YYYY-MM-DD 格式输入有效日期</string>
+    <string name="date_range_err_order">结束日期不能早于开始日期</string>
+    <string name="date_range_year_label">%d年</string>
 
     <!-- Local mapping overrides (code) -->
     <string name="override_delete_title">删除本地映射数据</string>

@@ -68,11 +68,13 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
 
         binding.btnBack.setOnClickListener { (activity as? MainActivity)?.animatePredictiveBack() }
 
-        // 回到当前周期按钮的 ↻ 图标与前后周期箭头用 FontAwesome 渲染（汉字部分自动回退系统字体）
+        // 回到当前周期按钮的 ↻ 图标与前后周期箭头、自定义日期胶囊图标用 FontAwesome 渲染
         val fa = Typeface.createFromAsset(requireContext().assets, "fonts/fa-solid-900.otf")
         binding.btnBackCurrent.setIconLabel(fa, "\uF2EA", getString(R.string.stats_now)) // fa-rotate-left
         binding.btnPrevPeriod.typeface = fa
         binding.btnNextPeriod.typeface = fa
+        binding.iconCustomCalendar.typeface = fa
+        binding.iconCustomEdit.typeface = fa
         setupCustomChart(fa)
 
         // 点击页面任意非柱体区域（图表空白、汇总卡、排行卡等）时取消柱状图选中。
@@ -86,13 +88,13 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
 
         setupSegments()
 
-        // 自定义日期范围：起止两个字段都点开同一个 MD3 日期范围弹窗，改完实时重算
-        binding.tvCustomStart.setOnClickListener { showCustomRangeDialog() }
-        binding.tvCustomEnd.setOnClickListener { showCustomRangeDialog() }
+        // 自定义日期范围：点开日期范围弹窗，改完实时重算
+        binding.customRangePill.setOnClickListener { showCustomRangeDialog() }
         viewModel.customRange.observe(viewLifecycleOwner) { (start, end) ->
-            binding.tvCustomStart.text = start.ifEmpty { getString(R.string.label_start_date) }
-            binding.tvCustomEnd.text = end.ifEmpty { getString(R.string.label_end_date) }
+            binding.tvCustomRange.text =
+                formatPeriodRange(start, end).ifEmpty { getString(R.string.date_range_pick) }
         }
+        viewModel.statsPeriod.observe(viewLifecycleOwner) { updateSegmentSelection() }
 
         // 主题色跟随卡片：◀/▶/返回按钮、badge、柱状图、排行条、选中 chip 一起变
         viewModel.mainAccent.observe(viewLifecycleOwner) { accent ->
@@ -101,6 +103,7 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
             binding.btnPrevPeriod.setTextColor(accentColor)
             binding.btnNextPeriod.setTextColor(accentColor)
             binding.btnBackCurrent.setTextColor(accentColor)
+            binding.iconCustomCalendar.setTextColor(accentColor)
             binding.tvCardBadge.setTextColor(accentColor)
             updateCardBadgeBg()
             updateSegmentSelection()
@@ -113,8 +116,11 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
         binding.btnNextPeriod.setOnClickListener { viewModel.shiftPeriod(1) }
         binding.btnBackCurrent.setOnClickListener { viewModel.backToCurrentPeriod() }
         viewModel.periodOffset.observe(viewLifecycleOwner) { offset ->
+            val navigable = currentPeriod == StatsPeriods.WEEK ||
+                currentPeriod == StatsPeriods.MONTH ||
+                currentPeriod == StatsPeriods.YEAR
             binding.btnBackCurrent.visibility =
-                if (offset != 0) View.VISIBLE else View.GONE
+                if (navigable && offset != 0) View.VISIBLE else View.GONE
         }
 
         viewModel.selectedCard.observe(viewLifecycleOwner) { card ->
@@ -551,21 +557,30 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
         }
     }
 
-    private var selectedSegment = "本周"
+    private val currentPeriod: String
+        get() = viewModel.statsPeriod.value ?: StatsPeriods.WEEK
+
+    private fun periodSegments(): Map<String, TextView> = mapOf(
+        StatsPeriods.WEEK to binding.segWeek,
+        StatsPeriods.MONTH to binding.segMonth,
+        StatsPeriods.YEAR to binding.segYear,
+        StatsPeriods.ALL to binding.segAll,
+        StatsPeriods.CUSTOM to binding.segCustom
+    )
 
     private fun setupSegments() {
-        val segments = mapOf(
-            "本周" to binding.segWeek,
-            "本月" to binding.segMonth,
-            "本年" to binding.segYear,
-            "自定义" to binding.segCustom
-        )
-
-        segments.forEach { (name, view) ->
+        periodSegments().forEach { (period, view) ->
             view.setOnClickListener {
-                selectedSegment = name
-                updateSegmentSelection()
-                viewModel.setStatsPeriod(name)
+                if (period == StatsPeriods.CUSTOM) {
+                    val (start, end) = viewModel.customRange.value ?: ("" to "")
+                    if (currentPeriod == StatsPeriods.CUSTOM || start.isEmpty() || end.isEmpty()) {
+                        showCustomRangeDialog()
+                    } else {
+                        viewModel.setStatsPeriod(StatsPeriods.CUSTOM)
+                    }
+                } else {
+                    viewModel.setStatsPeriod(period)
+                }
             }
         }
     }
@@ -580,42 +595,40 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
     }
 
     private fun updateSegmentSelection() {
-        val segments = mapOf(
-            "本周" to binding.segWeek,
-            "本月" to binding.segMonth,
-            "本年" to binding.segYear,
-            "自定义" to binding.segCustom
-        )
-        segments.forEach { (n, v) ->
-            if (n == selectedSegment) {
-                // 用圆角 GradientDrawable 填充主题色，避免 setBackgroundColor 丢失圆角
-                v.background = GradientDrawable().apply {
-                    cornerRadius = dpToPx(999).toFloat()
-                    setColor(accentColor)
-                }
-                v.setTextColor(Palette.ON_ACCENT)
-                v.typeface = Typeface.DEFAULT_BOLD
-            } else {
-                v.setBackgroundResource(R.drawable.bg_chip_default)
-                v.setTextColor(Palette.INK_2)
-                v.typeface = Typeface.DEFAULT
+        val period = currentPeriod
+        periodSegments().forEach { (n, v) ->
+            val selected = n == period
+            // 未选中也给透明胶囊背景：全局水波纹按背景形状取蒙版
+            v.background = GradientDrawable().apply {
+                cornerRadius = dpToPx(999).toFloat()
+                setColor(if (selected) accentColor else Color.TRANSPARENT)
             }
+            v.setTextColor(if (selected) Palette.ON_ACCENT else Palette.INK_2)
+            v.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         }
-        binding.customRangeRow.visibility =
-            if (selectedSegment == "自定义") View.VISIBLE else View.GONE
-        // 自定义周期下起止由日期范围行决定，没有上/下一期，整行周期导航隐藏
-        binding.periodNavRow.visibility =
-            if (selectedSegment == "自定义") View.GONE else View.VISIBLE
+        val isNavigable = period == StatsPeriods.WEEK ||
+            period == StatsPeriods.MONTH ||
+            period == StatsPeriods.YEAR
+        val isCustom = period == StatsPeriods.CUSTOM
+        binding.btnPrevPeriod.visibility = if (isNavigable) View.VISIBLE else View.GONE
+        binding.btnNextPeriod.visibility = if (isNavigable) View.VISIBLE else View.GONE
+        binding.periodCenterContainer.visibility = if (isCustom) View.GONE else View.VISIBLE
+        binding.customRangePill.visibility = if (isCustom) View.VISIBLE else View.GONE
+        binding.btnBackCurrent.visibility =
+            if (isNavigable && (viewModel.periodOffset.value ?: 0) != 0) View.VISIBLE else View.GONE
     }
 
-    /** 弹出 MD3 风格日期范围弹窗（主题色跟随卡片），确定后实时重算统计 */
+    /** 弹出日期范围弹窗（主题色跟随卡片），确定后实时重算统计 */
     private fun showCustomRangeDialog() {
         val current = viewModel.customRange.value ?: ("" to "")
+        val bounds = viewModel.selectedCardDateBounds()
         DateRangeDialog.show(
-            requireContext(),
-            accentColor,
-            current.first.ifEmpty { null },
-            current.second.ifEmpty { null }
+            context = requireContext(),
+            accentColor = accentColor,
+            initialStart = current.first.ifEmpty { null },
+            initialEnd = current.second.ifEmpty { null },
+            minDataDate = bounds?.first,
+            maxDataDate = bounds?.second
         ) { start, end ->
             viewModel.setCustomRange(start, end)
         }
@@ -673,6 +686,7 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
             val lightAccent = ColorUtils.blendARGB(Palette.SURFACE, accentColor, 0.55f)
             val barColor = if (d.isToday) accentColor
                 else ColorUtils.blendARGB(lightAccent, accentColor, d.barHeightPercent.coerceIn(0f, 1f))
+            val barMargin = dpToPx(if (data.size > 31) 1 else 2)
             val bar = View(requireContext()).apply {
                 // 柱体左右留边距，柱子之间产生空隙（标签仍全宽均匀分布）
                 // maxHeight 是 dp 值，必须转成 px，否则高密度屏上柱子只有几成高
@@ -680,8 +694,8 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     (d.barHeightPercent * dpToPx(maxHeight)).toInt().coerceAtLeast(2)
                 ).apply {
-                    marginStart = dpToPx(2)
-                    marginEnd = dpToPx(2)
+                    marginStart = barMargin
+                    marginEnd = barMargin
                 }
                 // 顶部圆角，底部直角，柱从底部向上生长
                 background = GradientDrawable().apply {
@@ -829,8 +843,9 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
     /** 气泡文字：淡色小字标签（月份 / 日期）+ 粗体金额，与自定义图表气泡一致 */
     private fun buildPopupText(d: DailySpending): CharSequence {
         val amount = d.amountLabel()
-        // 年视图的柱代表月份，用 "1月" 更直观；其余显示日期
+        // 年视图/跨年自定义/全部时间优先使用 popupTitle，其余显示完整日期
         val title = when {
+            d.popupTitle.isNotEmpty() -> d.popupTitle
             d.isMonth -> d.dayLabel
             d.date.isNotEmpty() -> d.date.split("-").let { "${it[0]}.${it[1].toInt()}.${it[2].toInt()}" }
             else -> ""
