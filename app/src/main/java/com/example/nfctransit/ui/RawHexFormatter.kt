@@ -4,6 +4,7 @@ import android.text.Spannable
 import android.text.SpannableString
 import android.text.style.ForegroundColorSpan
 import com.example.nfctransit.ApduUtil
+import com.example.nfctransit.OctopusReader
 import com.example.nfctransit.data.RawRecord
 import com.example.nfctransit.data.RecordDecoder
 import com.example.nfctransit.data.TransitData
@@ -148,7 +149,13 @@ object RawHexFormatter {
     )
 
     fun fieldsFor(
-        sfi: Int, size: Int, protocol: String, hex: String = "", logFormat: String? = null, recNo: Int? = null
+        sfi: Int,
+        size: Int,
+        protocol: String,
+        hex: String = "",
+        logFormat: String? = null,
+        recNo: Int? = null,
+        octopusOffset: Long = OctopusReader.BALANCE_OFFSET
     ): List<FieldSpec> {
         if (logFormat != null) {
             val tags = com.example.nfctransit.BerTlv.values(ApduUtil.hexToBytes(logFormat))
@@ -215,7 +222,7 @@ object RawHexFormatter {
             )
         }
         if (sfi == 0x0117 && protocol == "OCTOPUS" && size >= 4) {
-            return listOf(FieldSpec("Balance + 500 (0.1 HKD)", 0, 4, "hex", BALANCE))
+            return listOf(FieldSpec("Balance + ${OctopusReader.effectiveOffset(octopusOffset)} (0.1 HKD)", 0, 4, "hex", BALANCE))
         }
         if (sfi == 0x15 && protocol == "MPASS" && size >= 28) {
             return listOf(
@@ -388,14 +395,15 @@ object RawHexFormatter {
         return compact.substring(from, to)
     }
 
-    fun copyText(records: List<RawRecord>): String {
+    fun copyText(records: List<RawRecord>, octopusOffset: Long = OctopusReader.BALANCE_OFFSET): String {
         val out = StringBuilder()
         for (record in records) {
             if (out.isNotEmpty()) out.append("\n\n")
             out.append(header(record)).append('\n').append(record.hex)
             val fields = fieldsFor(
                 record.sfi, runCatching { ApduUtil.hexToBytes(record.hex).size }.getOrDefault(0), record.protocol, record.hex,
-                recNo = record.recNo
+                recNo = record.recNo,
+                octopusOffset = octopusOffset
             )
             for (field in fields) {
                 val method = field.method.takeIf { it.isNotEmpty() }?.let { " $it" }.orEmpty()

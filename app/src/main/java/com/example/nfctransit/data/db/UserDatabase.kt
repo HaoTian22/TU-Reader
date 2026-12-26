@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 /**
  * 用户数据数据库（与映射库 AppDatabase（assets/transit.db，createFromAsset）完全分离）。
- * 版本迁移见 MIGRATIONS：当前 v8，原始记录与交易归档挂在卡上应用（card_app.app_id）下，卡号与余额存各应用；原始记录保留槽位历史版本。
+ * 版本迁移见 MIGRATIONS：当前 v9，原始记录与交易归档挂在卡上应用（card_app.app_id）下，卡号与余额存各应用；原始记录保留槽位历史版本；card_app 新增八达通 balance_offset。
  */
 @Database(
     entities = [
@@ -27,7 +27,7 @@ abstract class UserDatabase : RoomDatabase() {
 
     companion object {
         const val DB_NAME = "user_data.db"
-        const val VERSION = 8
+        const val VERSION = 9
 
         /** v1→v2：新增 card_app 表（卡上应用 SELECT/BALANCE 记录） */
         private val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -240,9 +240,17 @@ abstract class UserDatabase : RoomDatabase() {
             }
         }
 
+        /** v8→v9：card_app 新增 balance_offset，保存八达通单卡负值上限偏移（350=-35，500=-50，NULL=默认 500）。 */
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `card_app` ADD COLUMN `balance_offset` INTEGER")
+            }
+        }
+
         /** 全部迁移：主库打开与导入旧库共用 */
         val MIGRATIONS = arrayOf(
-            MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8
+            MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
+            MIGRATION_8_9
         )
 
         @Volatile

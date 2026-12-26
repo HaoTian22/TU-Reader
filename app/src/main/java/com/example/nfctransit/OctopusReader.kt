@@ -47,10 +47,7 @@ class OctopusReader internal constructor(private val channel: FelicaChannel) {
             val idmHex = ApduUtil.bytesToHex(idm)
 
             val block = readBlock(idm, BALANCE_SERVICE, 0, log)
-            val balanceFen = block?.let {
-                (ApduUtil.hexToLong(it.copyOfRange(0, 4)) - BALANCE_OFFSET) *
-                    CardProfiles.centsPerUnit(CardProfiles.OCTOPUS.cardType)
-            }
+            val balanceFen = block?.let { balanceFen(it, BALANCE_OFFSET) }
             val blockHex = block?.let(ApduUtil::bytesToHex)
             val profile = CardProfiles.OCTOPUS
             // 互通行等 FeliCa 双钱包卡的深圳通钱包服务：格式未经实卡验证，只作原始数据保存
@@ -93,8 +90,48 @@ class OctopusReader internal constructor(private val channel: FelicaChannel) {
 
     companion object {
         const val SYSTEM_CODE = "8008"
-        private const val BALANCE_SERVICE = 0x0117
+        const val BALANCE_SERVICE = 0x0117
         private const val SZT_SERVICE = 0x0118
+
+        const val BALANCE_OFFSET_35 = 350L
+        const val BALANCE_OFFSET_50 = 500L
+        const val BALANCE_OFFSET = BALANCE_OFFSET_50
+
+        fun effectiveOffset(offset: Long?): Long = when (offset) {
+            BALANCE_OFFSET_35 -> BALANCE_OFFSET_35
+            BALANCE_OFFSET_50 -> BALANCE_OFFSET_50
+            else -> BALANCE_OFFSET
+        }
+
+        fun balanceFen(block: ByteArray, offset: Long = BALANCE_OFFSET): Long? {
+            if (block.size < 4) return null
+            return (ApduUtil.hexToLong(block.copyOfRange(0, 4)) - effectiveOffset(offset)) *
+                CardProfiles.centsPerUnit(CardProfiles.OCTOPUS.cardType)
+        }
+
+        fun balanceFenFromHex(blockHex: String?, offset: Long = BALANCE_OFFSET): Long? {
+            val hex = blockHex?.filterNot { it.isWhitespace() }?.takeIf { it.length >= 8 } ?: return null
+            val prefix = hex.substring(0, 8)
+            if (prefix.any { it.digitToIntOrNull(16) == null }) return null
+            val bytes = runCatching { ApduUtil.hexToBytes(prefix) }.getOrNull() ?: return null
+            return balanceFen(bytes, offset)
+        }
+
+        fun recalculateBalanceFen(
+            balanceRespHex: String?,
+            rawBalanceHex: String?,
+            currentBalanceFen: Long?,
+            previousOffset: Long?,
+            newOffset: Long
+        ): Long? {
+            val target = effectiveOffset(newOffset)
+            balanceFenFromHex(balanceRespHex, target)?.let { return it }
+            balanceFenFromHex(rawBalanceHex, target)?.let { return it }
+            return currentBalanceFen?.let {
+                it + (effectiveOffset(previousOffset) - target) *
+                    CardProfiles.centsPerUnit(CardProfiles.OCTOPUS.cardType)
+            }
+        }
 
         /** 八达通 Polling 响应 [len][01][IDm 8]… 中的 IDm（card_app.select_resp 保存该响应）。 */
         fun idmFromPolling(pollingHex: String): String? =
@@ -118,6 +155,5 @@ class OctopusReader internal constructor(private val channel: FelicaChannel) {
                 rawLog = primary.rawLog + "── 联名卡另一接口 ──" + other.rawLog
             )
         }
-        const val BALANCE_OFFSET = 500L
     }
 }

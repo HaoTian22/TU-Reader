@@ -40,6 +40,7 @@ enum class DatabaseQuerySpec(
                balance_fen INTEGER NULL（该应用钱包余额，单位分）
                balance_resp TEXT NULL
                read_at INTEGER NOT NULL（Unix 毫秒时间戳；0 表示从未实际读取）
+               balance_offset INTEGER NULL（八达通负值上限偏移：350=-35 HKD，500=-50 HKD，NULL=默认 500）
 
             3. raw_records（应用内文件记录的当前内容）
                row_id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL
@@ -92,6 +93,7 @@ enum class DatabaseQuerySpec(
                balance_fen INTEGER NULL (this application's wallet balance, in fen = 1/100 CNY)
                balance_resp TEXT NULL
                read_at INTEGER NOT NULL (Unix timestamp in milliseconds; 0 means never actually read)
+               balance_offset INTEGER NULL (Octopus negative balance limit offset: 350 = -35 HKD, 500 = -50 HKD, NULL = default 500)
 
             3. raw_records (current content of each file record in an application)
                row_id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL

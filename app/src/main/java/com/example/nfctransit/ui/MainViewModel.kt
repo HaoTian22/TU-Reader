@@ -902,15 +902,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         val effectiveCardType = octopusOnly?.cardType ?: if (keepsDualType) existing!!.cardType else profile.cardType
 
+        val existingOctopusOffset = existingApps.firstOrNull { it.selectedAid == OctopusReader.SYSTEM_CODE }?.balanceOffset
         val appRows = result.appReads.map { app ->
+            val isOctopus = app.selectedAid == OctopusReader.SYSTEM_CODE
+            val balanceFen = if (isOctopus && existingOctopusOffset != null) {
+                OctopusReader.balanceFenFromHex(app.balanceResp, existingOctopusOffset) ?: app.balanceFen
+            } else {
+                app.balanceFen
+            }
             CardAppEntity(
                 cardId = cardId,
                 selectedAid = app.selectedAid,
                 appCardNumber = app.cardNumber,
                 selectResp = app.selectResp,
-                balanceFen = app.balanceFen,
+                balanceFen = balanceFen,
                 balanceResp = app.balanceResp,
-                readAt = now
+                readAt = now,
+                balanceOffset = existingOctopusOffset.takeIf { isOctopus }
             )
         }
 
@@ -1042,6 +1050,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         emitCardData(updated.cardId)
         viewModelScope.launch(Dispatchers.IO) {
             repo.updateCardColors(updated.cardId, startColor, endColor)
+        }
+    }
+
+    fun setSelectedOctopusBalanceOffset(offset: Long) {
+        val targetOffset = OctopusReader.effectiveOffset(offset)
+        val index = _selectedIndex.value ?: return
+        val card = cardEntities.getOrNull(index) ?: return
+        val apps = cardAppsByCard[card.cardId].orEmpty()
+        val appIndex = apps.indexOfFirst { it.selectedAid == OctopusReader.SYSTEM_CODE }
+        if (appIndex < 0) return
+        val app = apps[appIndex]
+        if (OctopusReader.effectiveOffset(app.balanceOffset) == targetOffset) return
+
+        val rawBalanceHex = rawRecordsByCard[card.cardId].orEmpty()
+            .firstOrNull { it.selectedAid == OctopusReader.SYSTEM_CODE && it.sfi == OctopusReader.BALANCE_SERVICE }
+            ?.hex
+        val updatedBalanceFen = OctopusReader.recalculateBalanceFen(
+            balanceRespHex = app.balanceResp,
+            rawBalanceHex = rawBalanceHex,
+            currentBalanceFen = app.balanceFen,
+            previousOffset = app.balanceOffset,
+            newOffset = targetOffset
+        )
+        val updatedApp = app.copy(balanceOffset = targetOffset, balanceFen = updatedBalanceFen)
+        cardAppsByCard[card.cardId] = apps.toMutableList().apply { set(appIndex, updatedApp) }
+        sortCardsByMode()
+        _cards.value = cardEntities.map(::uiCard)
+        emitCardData(card.cardId)
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.updateAppBalanceOffset(updatedApp.appId, targetOffset, updatedBalanceFen)
         }
     }
 
@@ -1949,7 +1987,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 metadata = metadata.copy(issuer = issuer),
                 balance = apps.firstOrNull {
                     it.balanceFen != null && CardProfiles.protocolForAid(it.selectedAid) == protocol
-                }?.balanceFen?.let { "${CardProfiles.currencySymbol(protocol)}${String.format(Locale.getDefault(), "%.2f", it / 100.0)}" }
+                }?.balanceFen?.let { "${CardProfiles.currencySymbol(protocol)}${String.format(Locale.getDefault(), "%.2f", it / 100.0)}" },
+                octopusBalanceOffset = apps.firstOrNull { it.selectedAid == OctopusReader.SYSTEM_CODE }
+                    ?.takeIf { protocol == CardProfiles.OCTOPUS.cardType }
+                    ?.let { OctopusReader.effectiveOffset(it.balanceOffset) }
             )
         }
 

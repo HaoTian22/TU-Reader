@@ -16,7 +16,7 @@ def create_schema(db, version):
     for entity in schema["entities"]:
         table = entity["tableName"]
         db.execute(entity["createSql"].replace("${TABLE_NAME}", table))
-        for index in entity["indices"]:
+        for index in entity.get("indices", []):
             db.execute(index["createSql"].replace("${TABLE_NAME}", table))
     return schema
 
@@ -84,7 +84,7 @@ class UserDatabaseMigrationTest(unittest.TestCase):
                                  expected.execute(f"PRAGMA table_info({table})").fetchall())
                 self.assertEqual(sorted(self.db.execute(f"PRAGMA index_list({table})")),
                                  sorted(expected.execute(f"PRAGMA index_list({table})")))
-                for index in entity["indices"]:
+                for index in entity.get("indices", []):
                     name = index["name"]
                     self.assertEqual(self.db.execute(f"PRAGMA index_info({name})").fetchall(),
                                      expected.execute(f"PRAGMA index_info({name})").fetchall())
@@ -154,6 +154,44 @@ class UserDatabaseMigrationTest(unittest.TestCase):
                                          expected.execute(f"PRAGMA table_info({table})").fetchall())
                         self.assertEqual(sorted(db.execute(f"PRAGMA index_list({table})")),
                                          sorted(expected.execute(f"PRAGMA index_list({table})")))
+
+    def test_migration_8_to_9_adds_balance_offset(self):
+        with sqlite3.connect(":memory:") as db, sqlite3.connect(":memory:") as expected:
+            db.execute("PRAGMA foreign_keys=ON")
+            create_schema(db, 8)
+            schema9 = create_schema(expected, 9)
+            db.execute(
+                "INSERT INTO cards VALUES ('card-oct', 'Octopus', 'OCTOPUS', NULL, 0, 0, 1, 2)"
+            )
+            db.execute(
+                "INSERT INTO card_app VALUES (1, 'card-oct', '8008', '0101020304050607', 'poll', 1600, '00000294', 2)"
+            )
+            source = (ROOT / "app/src/main/java/com/example/nfctransit/data/db/UserDatabase.kt").read_text(encoding="utf-8")
+            migration = source.split("private val MIGRATION_8_9 =", 1)[1].split("/** 全部迁移", 1)[0]
+            literal = r'(?:""".*?"""|"[^"\n]*")'
+            statements = re.findall(r'db\.execSQL\(\s*(' + literal + r'(?:\s*\+\s*' + literal + r')*)\s*\)',
+                                    migration, re.DOTALL)
+            self.assertEqual(len(statements), migration.count("db.execSQL("))
+            for statement in statements:
+                sql = "".join(triple or single for triple, single in
+                              re.findall(r'"""(.*?)"""|"([^"\n]*)"', statement, re.DOTALL))
+                db.execute(sql)
+            for entity in schema9["entities"]:
+                table = entity["tableName"]
+                self.assertEqual(db.execute(f"PRAGMA table_info({table})").fetchall(),
+                                 expected.execute(f"PRAGMA table_info({table})").fetchall())
+                self.assertEqual(sorted(db.execute(f"PRAGMA index_list({table})")),
+                                 sorted(expected.execute(f"PRAGMA index_list({table})")))
+                for index in entity.get("indices", []):
+                    name = index["name"]
+                    self.assertEqual(db.execute(f"PRAGMA index_info({name})").fetchall(),
+                                     expected.execute(f"PRAGMA index_info({name})").fetchall())
+            self.assertEqual(
+                db.execute("SELECT app_id, card_id, selected_aid, balance_fen, balance_offset FROM card_app").fetchall(),
+                [(1, "card-oct", "8008", 1600, None)],
+            )
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
 
 
 if __name__ == "__main__":

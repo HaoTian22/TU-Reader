@@ -13,6 +13,7 @@ import androidx.core.graphics.ColorUtils
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.viewModels
 import com.example.nfctransit.MainActivity
+import com.example.nfctransit.OctopusReader
 import com.example.nfctransit.R
 import com.example.nfctransit.CardProfiles
 import com.example.nfctransit.model.CardPalette
@@ -22,6 +23,7 @@ import com.example.nfctransit.data.toSfiHex
 import com.example.nfctransit.databinding.FragmentCardInfoBinding
 import com.example.nfctransit.databinding.ItemDetailRowBinding
 import com.example.nfctransit.databinding.ItemDetailSectionBinding
+import com.example.nfctransit.databinding.ItemDetailSegmentRowBinding
 import com.example.nfctransit.model.UiApplicationInfo
 import com.example.nfctransit.model.UiCard
 import com.example.nfctransit.model.UiCardMetadata
@@ -39,6 +41,9 @@ class CardInfoFragment : Fragment(R.layout.fragment_card_info) {
     private var rawHexToCopy = ""
     private var rawRecords = emptyList<RawRecord>()
     private var cardApps = emptyList<CardAppEntity>()
+    private var renderedApplicationsKey: List<UiApplicationInfo>? = null
+    private var octopusBalanceValueView: TextView? = null
+    private var octopusOffsetBar: SlidingTabBar? = null
 
     private val colorNames get() = CardPalette.swatches.map { getString(it.nameRes) }
 
@@ -77,6 +82,7 @@ class CardInfoFragment : Fragment(R.layout.fragment_card_info) {
             binding.btnBack.setTextColor(accentColor)
             binding.btnEditName.setTextColor(accentColor)
             binding.tvCardBadge.setTextColor(accentColor)
+            octopusOffsetBar?.setAccentColor(accentColor)
             updateBadgeBackground()
         }
         viewModel.selectedCard.observe(viewLifecycleOwner) { card ->
@@ -114,8 +120,32 @@ class CardInfoFragment : Fragment(R.layout.fragment_card_info) {
             .ifEmpty { TransitLabels.protocol(card.protocolType.ifBlank { card.cardType }) }
     }
 
+    private fun octopusOffsetIndex(offset: Long?): Int =
+        if (OctopusReader.effectiveOffset(offset) == OctopusReader.BALANCE_OFFSET_35) 0 else 1
+
     /** 每个应用单独一个分区（如岭南通 / 交通联合）：卡号、发卡城市/机构、有效期及应用字段；无可展示字段的应用不显示。 */
     private fun bindApplicationMetadata(metadata: UiCardMetadata) {
+        val key = metadata.applications.map {
+            if (it.protocol == CardProfiles.OCTOPUS.cardType) {
+                it.copy(
+                    balance = if (it.balance != null) "" else null,
+                    octopusBalanceOffset = if (it.octopusBalanceOffset != null) 0L else null
+                )
+            } else it
+        }
+        if (key == renderedApplicationsKey) {
+            val octopusInfo = metadata.applications.firstOrNull { it.protocol == CardProfiles.OCTOPUS.cardType }
+            if (octopusInfo != null) {
+                octopusInfo.balance?.let { octopusBalanceValueView?.text = it }
+                octopusInfo.octopusBalanceOffset?.let {
+                    octopusOffsetBar?.selectIndex(octopusOffsetIndex(it), animate = true)
+                }
+            }
+            return
+        }
+        renderedApplicationsKey = key
+        octopusBalanceValueView = null
+        octopusOffsetBar = null
         val container = binding.applicationMetadataContainer
         container.removeAllViews()
         metadata.applications.forEach { addApplicationSection(container, it) }
@@ -129,8 +159,8 @@ class CardInfoFragment : Fragment(R.layout.fragment_card_info) {
             ?.let { getString(R.string.card_info_application_named, it) }
             ?: getString(R.string.card_info_application)
         val panel = section.sectionRows
-        fun add(label: String, value: String?, monospace: Boolean = false) {
-            if (value == null) return
+        fun add(label: String, value: String?, monospace: Boolean = false): TextView? {
+            if (value == null) return null
             val row = ItemDetailRowBinding.inflate(layoutInflater, panel, false)
             row.detailLabel.text = label
             row.detailValue.text = value
@@ -139,9 +169,35 @@ class CardInfoFragment : Fragment(R.layout.fragment_card_info) {
                 row.detailValue.setTextIsSelectable(true)
             }
             panel.addView(row.root)
+            return row.detailValue
         }
         add(getString(R.string.card_info_number), info.cardNumber, monospace = true)
-        add(getString(R.string.label_current_balance), info.balance)
+        val balanceView = add(getString(R.string.label_current_balance), info.balance)
+        if (info.protocol == CardProfiles.OCTOPUS.cardType) {
+            octopusBalanceValueView = balanceView
+        }
+        if (info.octopusBalanceOffset != null) {
+            val row = ItemDetailSegmentRowBinding.inflate(layoutInflater, panel, false)
+            row.detailLabel.setText(R.string.card_info_octopus_offset)
+            row.detailDesc.setText(R.string.card_info_octopus_offset_desc)
+            row.detailDesc.visibility = View.VISIBLE
+            val offsets = listOf(OctopusReader.BALANCE_OFFSET_35, OctopusReader.BALANCE_OFFSET_50)
+            row.detailSegmentBar.setAccentColor(accentColor)
+            row.detailSegmentBar.setTabs(
+                items = listOf(SlidingTabBar.TabItem("-35"), SlidingTabBar.TabItem("-50")),
+                selectedIndex = octopusOffsetIndex(info.octopusBalanceOffset),
+                textSizeSp = 13f,
+                tabHeightDp = 30,
+                fillWidth = false,
+                horizontalPaddingDp = 12,
+                minTabWidthDp = 48,
+                boldSelected = true
+            ) { idx ->
+                viewModel.setSelectedOctopusBalanceOffset(offsets[idx])
+            }
+            octopusOffsetBar = row.detailSegmentBar
+            panel.addView(row.root)
+        }
         add(getString(R.string.card_info_issuer_city), info.issuerCity)
         add(getString(R.string.card_info_issuer), app.issuer)
         add(getString(R.string.card_info_issue_date), app.issueDate)
@@ -221,6 +277,9 @@ class CardInfoFragment : Fragment(R.layout.fragment_card_info) {
         val ordered = visibleRecords.sortedWith(
             compareBy<RawRecord> { it.protocol }.thenBy { it.sfi }.thenBy { it.recNo }
         )
+        val octopusOffset = OctopusReader.effectiveOffset(
+            cardApps.firstOrNull { it.selectedAid == OctopusReader.SYSTEM_CODE }?.balanceOffset
+        )
         val panel = binding.rawDataPanel
         panel.removeAllViews()
         visibleApps.forEachIndexed { index, app ->
@@ -259,7 +318,10 @@ class CardInfoFragment : Fragment(R.layout.fragment_card_info) {
                         emptyList()
                     } else if (isEc && (record.recNo == 0 || sfi in setOf(1, 2, 3, 4, 8))) {
                         RawHexFormatter.fieldsForSelectResponse(record.hex)
-                    } else RawHexFormatter.fieldsFor(sfi, data?.size ?: 0, record.protocol, record.hex, format, record.recNo)
+                    } else RawHexFormatter.fieldsFor(
+                        sfi, data?.size ?: 0, record.protocol, record.hex, format, record.recNo,
+                        octopusOffset = octopusOffset
+                    )
                     if (fields.isNotEmpty()) fieldVariants.add(fields)
                     appendRawBlock(
                         panel,
@@ -279,7 +341,7 @@ class CardInfoFragment : Fragment(R.layout.fragment_card_info) {
         }
 
         binding.rawDataSection.visibility = View.VISIBLE
-        rawHexToCopy = buildRawCopy(ordered, visibleApps)
+        rawHexToCopy = buildRawCopy(ordered, visibleApps, octopusOffset)
     }
 
     private fun appendRawBlock(
@@ -320,7 +382,8 @@ class CardInfoFragment : Fragment(R.layout.fragment_card_info) {
 
     private fun buildRawCopy(
         records: List<RawRecord>,
-        apps: List<CardAppEntity>
+        apps: List<CardAppEntity>,
+        octopusOffset: Long = OctopusReader.BALANCE_OFFSET
     ): String {
         val out = StringBuilder()
         apps.forEach { app ->
@@ -346,7 +409,7 @@ class CardInfoFragment : Fragment(R.layout.fragment_card_info) {
         }
         if (records.isNotEmpty()) {
             if (out.isNotEmpty()) out.append("\n\n")
-            out.append(RawHexFormatter.copyText(records))
+            out.append(RawHexFormatter.copyText(records, octopusOffset))
         }
         return out.toString()
     }
@@ -450,6 +513,9 @@ class CardInfoFragment : Fragment(R.layout.fragment_card_info) {
     override fun onDestroyView() {
         renameDialog?.dismiss()
         renameDialog = null
+        renderedApplicationsKey = null
+        octopusBalanceValueView = null
+        octopusOffsetBar = null
         super.onDestroyView()
         _binding = null
     }

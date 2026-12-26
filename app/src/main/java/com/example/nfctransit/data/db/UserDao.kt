@@ -7,6 +7,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
 import androidx.room.Upsert
+import com.example.nfctransit.OctopusReader
 
 @Dao
 interface UserDao {
@@ -55,12 +56,21 @@ interface UserDao {
             ?: return insertCardAppRow(row.copy(appId = 0))
         val newer = row.readAt >= existing.readAt
         val (latest, older) = if (newer) row to existing else existing to row
+        val mergedBalanceResp = if (latest.balanceFen != null) latest.balanceResp else older.balanceResp
+        val mergedOffset = latest.balanceOffset ?: older.balanceOffset
+        val rawBalanceFen = latest.balanceFen ?: older.balanceFen
+        val mergedBalanceFen = if (existing.selectedAid == OctopusReader.SYSTEM_CODE && mergedBalanceResp != null) {
+            OctopusReader.balanceFenFromHex(mergedBalanceResp, OctopusReader.effectiveOffset(mergedOffset)) ?: rawBalanceFen
+        } else {
+            rawBalanceFen
+        }
         val merged = existing.copy(
             appCardNumber = latest.appCardNumber ?: older.appCardNumber,
             selectResp = latest.selectResp ?: older.selectResp,
-            balanceFen = latest.balanceFen ?: older.balanceFen,
-            balanceResp = if (latest.balanceFen != null) latest.balanceResp else older.balanceResp,
-            readAt = maxOf(existing.readAt, row.readAt)
+            balanceFen = mergedBalanceFen,
+            balanceResp = mergedBalanceResp,
+            readAt = maxOf(existing.readAt, row.readAt),
+            balanceOffset = mergedOffset
         )
         if (merged != existing) updateCardAppRow(merged)
         return existing.appId
@@ -68,6 +78,9 @@ interface UserDao {
 
     @Query("UPDATE card_app SET app_card_number = :number WHERE app_id = :appId")
     suspend fun updateAppCardNumber(appId: Long, number: String)
+
+    @Query("UPDATE card_app SET balance_offset = :balanceOffset, balance_fen = :balanceFen WHERE app_id = :appId")
+    suspend fun updateAppBalanceOffset(appId: Long, balanceOffset: Long, balanceFen: Long?)
 
     @Query("SELECT * FROM card_app WHERE card_id = :cardId ORDER BY app_id")
     suspend fun getCardApps(cardId: String): List<CardAppEntity>

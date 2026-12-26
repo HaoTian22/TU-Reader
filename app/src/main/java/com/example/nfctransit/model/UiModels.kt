@@ -45,7 +45,9 @@ data class UiApplicationInfo(
     val issuerCity: String?,
     val metadata: com.example.nfctransit.data.ApplicationMetadata,
     /** 该应用最近一次读到的余额（含币种），如联名卡的八达通 / TU 钱包 */
-    val balance: String? = null
+    val balance: String? = null,
+    /** 八达通单卡负值上限偏移（350 / 500）；非八达通应用为 null */
+    val octopusBalanceOffset: Long? = null
 )
 
 data class UiTransaction(

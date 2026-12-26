@@ -213,6 +213,9 @@ class TransitRepository(private val context: Context) {
 
     suspend fun loadCardApps(cardId: String): List<CardAppEntity> = dao.getCardApps(cardId)
 
+    suspend fun updateAppBalanceOffset(appId: Long, balanceOffset: Long, balanceFen: Long?) =
+        dao.updateAppBalanceOffset(appId, balanceOffset, balanceFen)
+
     suspend fun loadAllCardApps(): List<CardAppEntity> = dao.getAllCardApps()
 
     private suspend fun appNumbersByCard(): MutableMap<String, MutableSet<String>> =

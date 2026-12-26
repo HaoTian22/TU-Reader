@@ -38,5 +38,6 @@ data class CardAppEntity(
     @ColumnInfo(name = "select_resp") val selectResp: String? = null,
     @ColumnInfo(name = "balance_fen") val balanceFen: Long? = null,
     @ColumnInfo(name = "balance_resp") val balanceResp: String? = null,
-    @ColumnInfo(name = "read_at") val readAt: Long
+    @ColumnInfo(name = "read_at") val readAt: Long,
+    @ColumnInfo(name = "balance_offset") val balanceOffset: Long? = null
 )

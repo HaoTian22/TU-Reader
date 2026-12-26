@@ -73,4 +73,77 @@ class OctopusReaderTest {
         val result = OctopusReader(FakeFelica { "" }).read()
         assertNull(result.matchedProfile)
     }
+
+    @Test fun effectiveOffsetNormalizesSupportedValuesAndDefaultsToFifty() {
+        assertEquals(OctopusReader.BALANCE_OFFSET_35, OctopusReader.effectiveOffset(350L))
+        assertEquals(OctopusReader.BALANCE_OFFSET_50, OctopusReader.effectiveOffset(500L))
+        assertEquals(OctopusReader.BALANCE_OFFSET_50, OctopusReader.effectiveOffset(null))
+        assertEquals(OctopusReader.BALANCE_OFFSET_50, OctopusReader.effectiveOffset(999L))
+    }
+
+    @Test fun balanceHelpersSupportThirtyFiveAndFiftyOffsets() {
+        val blockHex = "00000294000000000000000000000000"  // 660
+        assertEquals(1600L, OctopusReader.balanceFenFromHex(blockHex, OctopusReader.BALANCE_OFFSET_50))
+        assertEquals(3100L, OctopusReader.balanceFenFromHex(blockHex, OctopusReader.BALANCE_OFFSET_35))
+        assertEquals(1600L, OctopusReader.balanceFenFromHex(blockHex))
+        assertEquals(-500L, OctopusReader.balanceFenFromHex("000001C2", OctopusReader.BALANCE_OFFSET_50))
+        assertEquals(1000L, OctopusReader.balanceFenFromHex("000001C2", OctopusReader.BALANCE_OFFSET_35))
+        assertNull(OctopusReader.balanceFenFromHex("000001", OctopusReader.BALANCE_OFFSET_35))
+        assertNull(OctopusReader.balanceFenFromHex("ZZZZZZZZ", OctopusReader.BALANCE_OFFSET_35))
+        assertNull(OctopusReader.balanceFen(byteArrayOf(0x00, 0x01, 0x02), OctopusReader.BALANCE_OFFSET_35))
+    }
+
+    @Test fun recalculateBalanceUsesRespThenRawThenArithmeticFallback() {
+        val respHex = "00000294000000000000000000000000"  // 660
+        val rawHex = "00000200000000000000000000000000"   // 512
+        assertEquals(
+            3100L,
+            OctopusReader.recalculateBalanceFen(
+                balanceRespHex = respHex,
+                rawBalanceHex = rawHex,
+                currentBalanceFen = 0L,
+                previousOffset = OctopusReader.BALANCE_OFFSET_50,
+                newOffset = OctopusReader.BALANCE_OFFSET_35
+            )
+        )
+        assertEquals(
+            1620L,
+            OctopusReader.recalculateBalanceFen(
+                balanceRespHex = null,
+                rawBalanceHex = rawHex,
+                currentBalanceFen = 0L,
+                previousOffset = OctopusReader.BALANCE_OFFSET_50,
+                newOffset = OctopusReader.BALANCE_OFFSET_35
+            )
+        )
+        assertEquals(
+            3100L,
+            OctopusReader.recalculateBalanceFen(
+                balanceRespHex = null,
+                rawBalanceHex = null,
+                currentBalanceFen = 1600L,
+                previousOffset = OctopusReader.BALANCE_OFFSET_50,
+                newOffset = OctopusReader.BALANCE_OFFSET_35
+            )
+        )
+        assertEquals(
+            1600L,
+            OctopusReader.recalculateBalanceFen(
+                balanceRespHex = null,
+                rawBalanceHex = null,
+                currentBalanceFen = 3100L,
+                previousOffset = OctopusReader.BALANCE_OFFSET_35,
+                newOffset = OctopusReader.BALANCE_OFFSET_50
+            )
+        )
+        assertNull(
+            OctopusReader.recalculateBalanceFen(
+                balanceRespHex = null,
+                rawBalanceHex = null,
+                currentBalanceFen = null,
+                previousOffset = OctopusReader.BALANCE_OFFSET_50,
+                newOffset = OctopusReader.BALANCE_OFFSET_35
+            )
+        )
+    }
 }
